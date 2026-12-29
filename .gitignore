@@ -3,6 +3,8 @@
 *.jpg
 *.jpeg
 *.png
+*.xls
+*.xlsx
 
 node_modules/
 .claude/

@@ -518,21 +518,30 @@
       e.target.value = '';
     });
 
-    const drop = $('drop');
+    // 檔案拖到頁面哪裡都可以；Excel 交給「外訂單」，其他留在「算大板」
+    const drops = [$('drop'), $('orderDrop')];
     ['dragenter', 'dragover'].forEach((t) =>
       document.addEventListener(t, (e) => {
         e.preventDefault();
-        drop.classList.add('over');
+        drops.forEach((d) => d.classList.add('over'));
       })
     );
     ['dragleave', 'drop'].forEach((t) =>
       document.addEventListener(t, (e) => {
         e.preventDefault();
         if (t === 'dragleave' && e.relatedTarget) return;
-        drop.classList.remove('over');
+        drops.forEach((d) => d.classList.remove('over'));
       })
     );
-    document.addEventListener('drop', (e) => handleFile(e.dataTransfer && e.dataTransfer.files[0]));
+    document.addEventListener('drop', (e) => {
+      const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+      const excel = files.filter((f) => /\.xlsx?$/i.test(f.name));
+      if (excel.length) window.OrderApp.handleFiles(excel);
+      const rest = files.find((f) => !excel.includes(f));
+      if (!rest) return;
+      if (!excel.length) window.OrderApp.showTab('boards');
+      handleFile(rest);
+    });
 
     $('specSelect').addEventListener('change', (e) => {
       state.settings.defaultSpec = Number(e.target.value);

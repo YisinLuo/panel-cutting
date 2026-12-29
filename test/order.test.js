@@ -1,0 +1,151 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const order = require('../js/order.js');
+const { zipSync, unzipSync } = require('../vendor/fflate/fflate.min.js');
+
+// --- 假的裁板料單（欄位位置和標題照實際匯出的樣子，內容是編的） ---
+const HEAD = ['訂單編號', '採購訂單號碼', 'Text76', '數量之總計2', '厚', '數量之總計', '顏色', '數量之總計1', 'Text77', '櫃體編號', '項次', '組 件名稱', '文字47', '長', '長邊', '寬', '短邊', '文字45', '數量', '備註'];
+const group = (T, color) => { const r = Array(20).fill(''); if (T) r[4] = T; if (color) r[6] = color; return r; };
+const item = (name, color, L, W, T, Q, remark) => { const r = Array(20).fill(''); r[9] = 1; r[10] = 2; r[11] = name; r[12] = color; r[13] = L; r[15] = W; r[17] = T; r[18] = Q; r[19] = remark; return r; };
+const totals = (n) => { const r = Array(20).fill(''); r[2] = 99.9; r[3] = n; return r; };
+const GRID = [
+  ['115/1/2', 1234],
+  HEAD,
+  totals(15),
+  group(18),
+  group('', '測試白'),
+  item('側板', '測試白', 673, 561, 18, 4, '1-1'),
+  group('', '測試灰(六面)'),
+  item('門板-外訂', '測試灰(六面)', 796, 596, 18, 1, '1-1 左開 <A&B>'),
+  item('抽頭-外訂', '測試灰(六面)', 596, 289, 18, 2, '1-2 KD'),
+  item('假門-外訂', '', 500, 300, '', 3, ''),
+  item('側封 －外訂', '測試灰(六面)', 700, 60, 18, 4, '1-4'),
+  item('層板-外訂', '測試灰(六面)', 700, 300, 18, 1, '1-5'),
+];
+
+test('裁板料單：找出四種外訂料件，其他外訂名稱另外標示', () => {
+  const { items, total } = order.parseOrderSheet(GRID);
+  assert.deepEqual(total, { expected: 15, actual: 15 });
+  assert.deepEqual(items.map((x) => [x.name, x.known]), [
+    ['門板-外訂', true],
+    ['抽頭-外訂', true],
+    ['假門-外訂', true],
+    ['側封 －外訂', true], // 全形橫線、多空白也認得
+    ['層板-外訂', false],
+  ]);
+  assert.deepEqual(items[0], { name: '門板-外訂', color: '測試灰(六面)', L: 796, W: 596, T: 18, Q: 1, remark: '1-1 左開 <A&B>', known: true });
+  // 顏色、厚度空白時用上面群組標題的
+  assert.equal(items[2].color, '測試灰(六面)');
+  assert.equal(items[2].T, 18);
+});
+
+test('不是裁板料單就回傳 null', () => {
+  assert.equal(order.parseOrderSheet([['a', 'b'], [1, 2]]), null);
+  assert.equal(order.parseOrderSheet([]), null);
+});
+
+// --- 假的廠商空白格式：3 列空格、合併儲存格、列印範圍、日期格式 ---
+const enc = (s) => new TextEncoder().encode(s);
+const dec = (u) => new TextDecoder().decode(u);
+const STRINGS = ['致：甲廠', '訂購日期:', ' 單號：', '高', '寬', '厚度', '片數', '備註', '共', '片', '交貨日期：', '舊資料'];
+function makeForm({ dateStyle = 4, filled = false } = {}) {
+  const s = (ref, i, st = 0) => `<c r="${ref}" s="${st}" t="s"><v>${i}</v></c>`;
+  const slot = (r) => `<row r="${r}" spans="2:8" ht="22" customHeight="1">${['B', 'C', 'D', 'E', 'F', 'G', 'H'].map((c) => (filled && c === 'B' ? s(`B${r}`, 11, 1) : `<c r="${c}${r}" s="${c === 'H' ? 2 : 1}"/>`)).join('')}</row>`;
+  return {
+    '[Content_Types].xml': enc('<Types><Override PartName="/xl/calcChain.xml" ContentType="x"/><Override PartName="/xl/styles.xml" ContentType="y"/></Types>'),
+    'xl/workbook.xml': enc('<workbook><sheets><sheet name="工作表1" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">工作表1!$A$1:$I$12</definedName></definedNames></workbook>'),
+    'xl/_rels/workbook.xml.rels': enc('<Relationships><Relationship Id="rId1" Type="a" Target="worksheets/sheet1.xml"/><Relationship Id="rId5" Type="b" Target="calcChain.xml"/></Relationships>'),
+    'xl/calcChain.xml': enc('<calcChain><c r="G8" i="1"/></calcChain>'),
+    'xl/sharedStrings.xml': enc(`<sst count="12" uniqueCount="12">${STRINGS.map((x) => `<si><t xml:space="preserve">${x}</t></si>`).join('')}</sst>`),
+    'xl/styles.xml': enc('<styleSheet><numFmts count="1"><numFmt numFmtId="176" formatCode="[$-404]e&quot;年&quot;m&quot;月&quot;d&quot;日&quot;;@"/></numFmts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><cellXfs count="5"><xf numFmtId="0" fillId="0"/><xf numFmtId="0" fillId="0" borderId="5"><alignment horizontal="left"/></xf><xf numFmtId="0" fillId="0" borderId="6"/><xf numFmtId="0" fontId="9" fillId="0"/><xf numFmtId="176" fillId="0"/></cellXfs></styleSheet>'),
+    'xl/worksheets/sheet1.xml': enc(
+      `<worksheet><dimension ref="B1:H12"/><sheetData><row r="1">${s('B1', 0)}</row><row r="2">${s('F2', 1)}<c r="G2"/><c r="H2" s="${dateStyle}"/></row><row r="3">${s('B3', 2)}<c r="C3"/></row>` +
+        `<row r="4">${s('D4', 3)}${s('E4', 4)}${s('F4', 5)}${s('G4', 6)}${s('H4', 7)}</row>${slot(5)}${slot(6)}${slot(7)}` +
+        `<row r="8">${s('F8', 8)}<c r="G8" s="1"><f>SUM(G5:G7)</f><v>0</v></c>${s('H8', 9)}</row><row r="9" ht="8"/><row r="10">${s('H10', 10)}</row><row r="11"><c r="C11" s="3"/></row></sheetData>` +
+        '<mergeCells count="3"><mergeCell ref="B3:H3"/><mergeCell ref="F2:G2"/><mergeCell ref="B8:E8"/></mergeCells><pageMargins left="0.2"/></worksheet>'
+    ),
+  };
+}
+
+/** 讀回某一格：{ v, s, f } */
+function cell(files, ref) {
+  const xml = dec(files['xl/worksheets/sheet1.xml']);
+  const m = new RegExp(`<c r="${ref}"([^>]*?)(?:/>|>(.*?)</c>)`).exec(xml);
+  if (!m) return null;
+  const v = (/<v>(.*?)<\/v>/.exec(m[2] || '') || [])[1];
+  const strings = [...dec(files['xl/sharedStrings.xml']).matchAll(/<t [^>]*>(.*?)<\/t>/g)].map((x) => x[1]);
+  return { v: / t="s"/.test(m[1]) ? strings[v] : v, s: (/ s="(\d+)"/.exec(m[1]) || [])[1], f: (/<f>(.*?)<\/f>/.exec(m[2] || '') || [])[1] };
+}
+
+const ITEMS = order.parseOrderSheet(GRID).items;
+const DATA = { orderNo: '12A34', date: { y: 2026, m: 12, d: 22 }, note: '', items: ITEMS.slice(0, 2) };
+
+test('訂購單：欄位填對位置，列數夠就不動版面', () => {
+  const out = order.fillForm(makeForm(), DATA);
+  assert.equal(cell(out, 'B3').v, ' 單號：12A34');
+  assert.equal(cell(out, 'H2').v, '46378'); // 2026/12/22 的 Excel 日期序號
+  assert.deepEqual(['B5', 'C5', 'D5', 'E5', 'F5', 'G5', 'H5'].map((r) => cell(out, r).v), ['門板-外訂', '測試灰(六面)', '796', '596', '18', '1', '1-1 左開 &lt;A&amp;B&gt;']);
+  assert.equal(cell(out, 'H5').s, '2'); // 框線樣式留著
+  assert.deepEqual(cell(out, 'G8'), { v: '3', s: '1', f: 'SUM(G5:G7)' });
+  assert.equal(cell(out, 'B7').v, undefined);
+  assert.ok(!out['xl/calcChain.xml']);
+  assert.ok(!/calcChain/.test(dec(out['[Content_Types].xml']) + dec(out['xl/_rels/workbook.xml.rels'])));
+  // 空的附註不會動到預留格
+  assert.equal(cell(out, 'C11').v, undefined);
+});
+
+test('訂購單：料件比空格多就加列，加總、合併格、列印範圍一起往下移', () => {
+  const src = makeForm();
+  const before = dec(src['xl/worksheets/sheet1.xml']);
+  const out = order.fillForm(src, { ...DATA, items: ITEMS, note: '這兩片請另外包' });
+  assert.equal(dec(src['xl/worksheets/sheet1.xml']), before); // 原本的格式沒被改到
+  const xml = dec(out['xl/worksheets/sheet1.xml']);
+  assert.equal(cell(out, 'B9').v, '層板-外訂');
+  assert.equal(cell(out, 'H9').s, '2');
+  assert.match(xml, /<row r="9" spans="2:8" ht="22" customHeight="1">/);
+  assert.deepEqual(cell(out, 'G10'), { v: '11', s: '1', f: 'SUM(G5:G9)' });
+  assert.match(xml, /<mergeCell ref="B3:H3"\/><mergeCell ref="F2:G2"\/><mergeCell ref="B10:E10"\/>/);
+  assert.match(dec(out['xl/workbook.xml']), /\$A\$1:\$I\$14</);
+  assert.equal(cell(out, 'H12').v, '交貨日期：');
+  assert.deepEqual([cell(out, 'C13').v, cell(out, 'C13').s], ['這兩片請另外包', '3']);
+  const nums = [...xml.matchAll(/<row r="(\d+)"/g)].map((m) => Number(m[1]));
+  assert.deepEqual(nums, [...new Set(nums)].sort((a, b) => a - b)); // 列號遞增不重複
+});
+
+test('訂購單：標黃的那一列換底色，框線和對齊不變', () => {
+  const out = order.fillForm(makeForm(), { ...DATA, items: [ITEMS[0], { ...ITEMS[1], mark: true }] });
+  const styles = dec(out['xl/styles.xml']);
+  const xfs = [...styles.match(/<cellXfs count="(\d+)">(.*?)<\/cellXfs>/)[2].matchAll(/<xf [^>]*?(?:\/>|>.*?<\/xf>)/g)].map((m) => m[0]);
+  assert.match(styles, /<fills count="3">/);
+  assert.match(styles, new RegExp(`<cellXfs count="${xfs.length}">`));
+  assert.equal(cell(out, 'B5').s, '1');
+  assert.equal(xfs[cell(out, 'B6').s], '<xf numFmtId="0" fillId="2" borderId="5" applyFill="1"><alignment horizontal="left"/></xf>');
+  assert.equal(xfs[cell(out, 'H6').s], '<xf numFmtId="0" fillId="2" borderId="6" applyFill="1"/>');
+});
+
+test('訂購單：日期格沒有設日期格式時，直接寫成民國年文字', () => {
+  const out = order.fillForm(makeForm({ dateStyle: 0 }), DATA);
+  assert.equal(cell(out, 'F2').v, '訂購日期: 115年12月22日');
+  assert.equal(cell(out, 'H2').v, undefined);
+});
+
+test('空白格式：已經有資料的、不相干的檔案會擋下來', () => {
+  assert.equal(order.readForm(makeForm()).vendor, '甲廠');
+  assert.throws(() => order.readForm(makeForm({ filled: true })), /已經有料件資料/);
+  assert.throws(() => order.readForm({}), /不是廠商的訂購單格式/);
+});
+
+test('壓縮再解開內容一致', () => {
+  const out = order.fillForm(makeForm(), DATA);
+  assert.equal(cell(unzipSync(zipSync(out)), 'B3').v, ' 單號：12A34');
+});
+
+test('廠商名稱與檔名', () => {
+  assert.equal(order.vendorName('甲廠--空白檔案格式 .xlsx', { vendor: '乙廠' }), '甲廠');
+  assert.equal(order.vendorName('空白.xlsx', { vendor: '乙廠' }), '乙廠');
+  const v = { vendor: '甲廠', date: { y: 2026, m: 1, d: 2 }, project: '幸福家園', orderNo: '12A34' };
+  assert.equal(order.orderFileName(v), '甲廠20260102-幸福家園 12A34.xlsx');
+  assert.equal(order.orderFileName({ ...v, project: '' }), '甲廠20260102-12A34.xlsx');
+  assert.equal(order.orderFileName({ ...v, orderNo: 'A/1' }), '甲廠20260102-幸福家園 A_1.xlsx');
+});

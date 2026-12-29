@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>裁板計算</title>
-<meta name="description" content="把生產料單 PDF 拖進來，自動算要幾片大板與封邊條長度">
+<meta name="description" content="把生產料單 PDF 拖進來，自動算要幾片大板與封邊條長度；把裁板料單 Excel 轉成給廠商的外訂單">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='20' rx='2' fill='%23c8a26b'/%3E%3Cpath d='M12 6v20M2 16h10' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E">
 <style>
   :root {
@@ -25,6 +25,7 @@
     --radius: 12px;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html { -webkit-text-size-adjust: 100%; }
   body {
     margin: 0;
@@ -72,6 +73,7 @@
   .status.ok { background: var(--ok-bg); color: var(--ok); }
   .status.warn { background: var(--warn-bg); color: var(--warn); }
   .status.err { background: var(--err-bg); color: var(--err); }
+  #makeStatus { margin: 12px 0 0; }
   .status ul { margin: 6px 0 0; padding-left: 22px; font-weight: 400; }
 
   .table-wrap { overflow-x: auto; }
@@ -126,10 +128,33 @@
   .empty { text-align: center; color: var(--muted); padding: 28px 12px; }
   .print-head { display: none; }
 
+  .tabs { display: flex; gap: 10px; margin: 12px 0 18px; }
+  .tab {
+    flex: 1; min-height: 58px; padding: 8px 12px; font: inherit; font-size: 21px; font-weight: 700; cursor: pointer;
+    border: 2px solid var(--line); border-radius: 10px; background: #fff; color: var(--muted);
+  }
+  .tab[aria-selected=true] { border-color: var(--accent); background: var(--accent); color: #fff; }
+  .tab:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+  #vendorSelect { width: 100%; min-height: 52px; font-size: 20px; font-weight: 700; margin-bottom: 10px; }
+  .first-time { background: var(--warn-bg); color: var(--warn); border-radius: 10px; padding: 10px 14px; margin: 0 0 12px; font-size: 16px; }
+  .order-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .order-fields label { display: flex; flex-direction: column; gap: 4px; font-weight: 700; }
+  .order-fields .wide { grid-column: 1 / -1; }
+  .order-fields input { min-height: 52px; font-size: 20px; width: 100%; }
+  .order-fields small { font-weight: 400; color: var(--muted); }
+  @media (max-width: 720px) { .order-fields { grid-template-columns: 1fr; } }
+  input[type=date] { font: inherit; padding: 8px 10px; border: 2px solid var(--line); border-radius: 8px; background: #fff; color: var(--text); }
+  .order-table input[type=checkbox] { width: 26px; height: 26px; cursor: pointer; display: block; }
+  .order-table td { white-space: nowrap; }
+  .order-table tr.mark td { background: #fff8a8; }
+  .order-table tr.off td { color: #9aa2ad; }
+  #formList { margin: 0; padding-left: 22px; }
+  #formList li { margin-bottom: 8px; }
+
   @media print {
     body { background: #fff; font-size: 13px; }
     main { padding: 0; max-width: none; }
-    .no-print, .status, header .sub { display: none !important; }
+    .no-print, .status, .sub { display: none !important; }
     .card, details.box { border: 0; padding: 0; margin: 0 0 10px; }
     details.box > summary { padding: 6px 0; font-size: 15px; }
     details.box > summary::before { display: none; }
@@ -149,9 +174,16 @@
 <main>
   <header>
     <h1>裁板計算</h1>
-    <p class="sub">把生產料單 PDF 放進來，自動算出每個顏色、厚度的才數、要幾片大板，還有封邊條要多長。</p>
     <div class="print-head" id="printHead"></div>
   </header>
+
+  <div class="tabs no-print" role="tablist">
+    <button class="tab" type="button" role="tab" id="tab-boards" aria-controls="panel-boards" aria-selected="true">算大板・封邊</button>
+    <button class="tab" type="button" role="tab" id="tab-order" aria-controls="panel-order" aria-selected="false">外訂單給廠商</button>
+  </div>
+
+  <div id="panel-boards" role="tabpanel" aria-labelledby="tab-boards">
+  <p class="sub">把生產料單 PDF 放進來，自動算出每個顏色、厚度的才數、要幾片大板，還有封邊條要多長。</p>
 
   <section class="steps no-print">
     <div class="card">
@@ -244,10 +276,68 @@
       </div>
     </details>
   </section>
+  </div>
+
+  <div class="no-print" id="panel-order" role="tabpanel" aria-labelledby="tab-order" hidden>
+    <p class="sub">把「裁板料單」Excel 放進來，自動找出外訂的門板、抽頭、假門、側封，做成給廠商的訂購單。</p>
+
+    <section class="steps">
+      <div class="card">
+        <span class="step-label">① 選擇「裁板料單」Excel</span>
+        <label class="drop" id="orderDrop" for="orderFile" tabindex="-1">
+          <span class="btn">選擇 Excel 檔</span>
+          <div>或直接把檔案拖到這裡</div>
+        </label>
+        <input type="file" id="orderFile" accept=".xls,.xlsx" multiple>
+      </div>
+      <div class="card">
+        <label class="step-label" for="vendorSelect">② 選擇廠商</label>
+        <p class="first-time" id="vendorEmpty">第一次用要先把廠商的<b>空白格式</b>加進來（檔名像「廠商--空白檔案格式.xlsx」，可以一次選好幾個）。加過就會記住。</p>
+        <select id="vendorSelect" hidden></select>
+        <label class="btn secondary small" id="formDrop" for="formFile" tabindex="-1">＋ 加入廠商空白格式</label>
+        <input type="file" id="formFile" accept=".xlsx" multiple>
+      </div>
+    </section>
+
+    <div class="status" id="orderStatus" role="status" aria-live="polite"></div>
+
+    <section class="card" id="orderItems" tabindex="-1" hidden>
+      <h2>要訂的料件</h2>
+      <div class="table-wrap">
+        <table class="order-table">
+          <thead>
+            <tr><th>要訂</th><th>名稱</th><th>顏色</th><th class="num">高</th><th class="num">寬</th><th class="num">厚度</th><th class="num">片數</th><th>備註</th><th>標黃色</th></tr>
+          </thead>
+          <tbody id="orderBody"></tbody>
+        </table>
+      </div>
+      <p class="note"><b id="orderCount"></b></p>
+    </section>
+
+    <section class="card">
+      <span class="step-label">③ 填資料</span>
+      <div class="order-fields">
+        <label>單號<input type="text" id="orderNo" autocomplete="off" placeholder="例如 12A34"></label>
+        <label>案名<input type="text" id="orderProject" autocomplete="off" placeholder="例如 幸福家園"></label>
+        <label>訂購日期<input type="date" id="orderDate"></label>
+        <label class="wide">附註 <small>（沒有就空白，會印在訂購單最下面）</small><input type="text" id="orderNote" autocomplete="off"></label>
+      </div>
+      <div class="actions"><button class="btn" id="makeOrder" type="button">產生訂購單 Excel</button></div>
+      <div class="status" id="makeStatus" role="status" aria-live="polite"></div>
+      <p class="hint" id="orderFileName"></p>
+    </section>
+
+    <details class="box" id="formsBox" hidden>
+      <summary>已記住的廠商格式 <span class="summary-meta">（要換新格式，重新加入一次就會取代）</span></summary>
+      <div class="inner"><ul id="formList"></ul></div>
+    </details>
+  </div>
 </main>
 
 <script src="vendor/pdfjs/pdf.min.js"></script>
-<script src="js/core.js?v=7"></script>
-<script src="js/app.js?v=7"></script>
+<script src="js/core.js?v=8"></script>
+<script src="js/order.js?v=8"></script>
+<script src="js/order-app.js?v=8"></script>
+<script src="js/app.js?v=8"></script>
 </body>
 </html>
