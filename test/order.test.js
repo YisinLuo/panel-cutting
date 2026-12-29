@@ -34,10 +34,18 @@ test('裁板料單：找出四種外訂料件，其他外訂名稱另外標示',
     ['側封 －外訂', true], // 全形橫線、多空白也認得
     ['層板-外訂', false],
   ]);
-  assert.deepEqual(items[0], { name: '門板-外訂', color: '測試灰(六面)', L: 796, W: 596, T: 18, Q: 1, remark: '1-1 左開 <A&B>', known: true });
+  assert.deepEqual(items[0], { name: '門板-外訂', color: '測試灰(六面)', L: 796, W: 596, T: 18, Q: 1, remark: '1-1 左開 <A&B>', known: true, mark: false });
+  assert.deepEqual(items.map((x) => x.mark), [false, true, false, false, false]); // 備註有 KD 的自動標黃
   // 顏色、厚度空白時用上面群組標題的
   assert.equal(items[2].color, '測試灰(六面)');
   assert.equal(items[2].T, 18);
+});
+
+test('附註：照標黃的料件寫片數和種類', () => {
+  const { items } = order.parseOrderSheet(GRID);
+  assert.equal(order.markNote(items), '這兩片抽頭,請幫忙於外包裝上標註.或單獨包裝.因回廠還要加工.謝謝!');
+  assert.match(order.markNote(items.map((x) => ({ ...x, mark: true }))), /^這11片門板、抽頭、假門、側封、層板,/);
+  assert.equal(order.markNote(items.map((x) => ({ ...x, mark: false }))), '');
 });
 
 test('不是裁板料單就回傳 null', () => {
@@ -78,6 +86,14 @@ function cell(files, ref) {
   return { v: / t="s"/.test(m[1]) ? strings[v] : v, s: (/ s="(\d+)"/.exec(m[1]) || [])[1], f: (/<f>(.*?)<\/f>/.exec(m[2] || '') || [])[1] };
 }
 
+/** 某一格實際用的樣式 */
+function styleOf(files, ref) {
+  const block = dec(files['xl/styles.xml']).match(/<cellXfs count="(\d+)">(.*?)<\/cellXfs>/);
+  const xfs = [...block[2].matchAll(/<xf [^>]*?(?:\/>|>.*?<\/xf>)/g)].map((m) => m[0]);
+  assert.equal(xfs.length, Number(block[1]));
+  return xfs[cell(files, ref).s];
+}
+
 const ITEMS = order.parseOrderSheet(GRID).items;
 const DATA = { orderNo: '12A34', date: { y: 2026, m: 12, d: 22 }, note: '', items: ITEMS.slice(0, 2) };
 
@@ -105,23 +121,23 @@ test('訂購單：料件比空格多就加列，加總、合併格、列印範�
   assert.equal(cell(out, 'H9').s, '2');
   assert.match(xml, /<row r="9" spans="2:8" ht="22" customHeight="1">/);
   assert.deepEqual(cell(out, 'G10'), { v: '11', s: '1', f: 'SUM(G5:G9)' });
-  assert.match(xml, /<mergeCell ref="B3:H3"\/><mergeCell ref="F2:G2"\/><mergeCell ref="B10:E10"\/>/);
+  assert.match(xml, /<mergeCell ref="B3:H3"\/><mergeCell ref="F2:G2"\/><mergeCell ref="B10:E10"\/><mergeCell ref="C13:H13"\/><\/mergeCells>/);
+  assert.match(xml, /<mergeCells count="4">/);
   assert.match(dec(out['xl/workbook.xml']), /\$A\$1:\$I\$14</);
   assert.equal(cell(out, 'H12').v, '交貨日期：');
-  assert.deepEqual([cell(out, 'C13').v, cell(out, 'C13').s], ['這兩片請另外包', '3']);
+  // 附註：字型照預留格，合併到表格右緣並自動縮小
+  assert.equal(cell(out, 'C13').v, '這兩片請另外包');
+  assert.equal(styleOf(out, 'C13'), '<xf numFmtId="0" fontId="9" fillId="0" applyAlignment="1"><alignment shrinkToFit="1"/></xf>');
   const nums = [...xml.matchAll(/<row r="(\d+)"/g)].map((m) => Number(m[1]));
   assert.deepEqual(nums, [...new Set(nums)].sort((a, b) => a - b)); // 列號遞增不重複
 });
 
 test('訂購單：標黃的那一列換底色，框線和對齊不變', () => {
   const out = order.fillForm(makeForm(), { ...DATA, items: [ITEMS[0], { ...ITEMS[1], mark: true }] });
-  const styles = dec(out['xl/styles.xml']);
-  const xfs = [...styles.match(/<cellXfs count="(\d+)">(.*?)<\/cellXfs>/)[2].matchAll(/<xf [^>]*?(?:\/>|>.*?<\/xf>)/g)].map((m) => m[0]);
-  assert.match(styles, /<fills count="3">/);
-  assert.match(styles, new RegExp(`<cellXfs count="${xfs.length}">`));
+  assert.match(dec(out['xl/styles.xml']), /<fills count="3">/);
   assert.equal(cell(out, 'B5').s, '1');
-  assert.equal(xfs[cell(out, 'B6').s], '<xf numFmtId="0" fillId="2" borderId="5" applyFill="1"><alignment horizontal="left"/></xf>');
-  assert.equal(xfs[cell(out, 'H6').s], '<xf numFmtId="0" fillId="2" borderId="6" applyFill="1"/>');
+  assert.equal(styleOf(out, 'B6'), '<xf numFmtId="0" fillId="2" borderId="5" applyFill="1"><alignment horizontal="left"/></xf>');
+  assert.equal(styleOf(out, 'H6'), '<xf numFmtId="0" fillId="2" borderId="6" applyFill="1"/>');
 });
 
 test('訂購單：日期格沒有設日期格式時，直接寫成民國年文字', () => {

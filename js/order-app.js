@@ -33,6 +33,7 @@
     fileName: '',
     items: [], // parseOrderSheet 的 items，加上 use（要不要訂）、mark（標黃）
     total: null,
+    autoNote: '', // 上次自動帶的附註；和欄位內容不同就代表使用者改過
   };
 
   // ---------------------------------------------------------------------------
@@ -124,10 +125,14 @@
       const parsed = order.parseOrderSheet(window.XLSX.utils.sheet_to_json(wb.Sheets[sheet], { header: 1, raw: true, defval: '' }));
       if (parsed) {
         // 換另一張料單時，上一張的單號、案名不能留著
-        if (state.fileName) for (const id of ['orderNo', 'orderProject', 'orderNote']) $(id).value = '';
+        if (state.fileName) {
+          for (const id of ['orderNo', 'orderProject', 'orderNote']) $(id).value = '';
+          state.autoNote = '';
+        }
         state.fileName = name;
         state.total = parsed.total;
-        state.items = parsed.items.map((it) => ({ ...it, use: it.known, mark: false }));
+        state.items = parsed.items.map((it) => ({ ...it, use: it.known }));
+        syncNote();
         return '';
       }
     }
@@ -207,6 +212,13 @@
   function renderCount() {
     const use = state.items.filter((it) => it.use);
     $('orderCount').textContent = `要訂 ${use.length} 筆，共 ${pieces(use)} 片`;
+  }
+
+  /** 附註跟著標黃的料件更新；使用者自己改過就不動 */
+  function syncNote() {
+    if ($('orderNote').value !== state.autoNote) return;
+    state.autoNote = order.markNote(state.items.filter((it) => it.use));
+    $('orderNote').value = state.autoNote;
   }
 
   function inputs() {
@@ -299,6 +311,7 @@
       tr.classList.toggle('off', !it.use);
       tr.classList.toggle('mark', it.mark);
       renderCount();
+      syncNote();
     });
     $('formList').addEventListener('click', (e) => {
       const i = e.target.dataset.remove;

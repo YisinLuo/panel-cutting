@@ -27,7 +27,8 @@
   /**
    * grid：工作表的二維陣列（一列一個陣列）
    * 回傳 { items, total: { expected, actual } }；不是裁板料單就回傳 null
-   * items: [{ name, color, L, W, T, Q, remark, known }]，known = 是不是指定的四種
+   * items: [{ name, color, L, W, T, Q, remark, known, mark }]
+   *   known = 是不是指定的四種；mark = 備註有 KD，要標黃色（媽媽 2026-12-29 確認）
    */
   function parseOrderSheet(grid) {
     const h = grid.findIndex((r) => {
@@ -77,9 +78,20 @@
         Q,
         remark: String(cell(cRemark)).trim(),
         known: KINDS.some((k) => key.includes(k)),
+        mark: /KD/i.test(norm(cell(cRemark))),
       });
     }
     return { items, total: { expected, actual } };
+  }
+
+  /** 標黃色的料件要請廠商另外包裝；片數、種類照標黃的那幾筆寫，沒有就空白 */
+  function markNote(items) {
+    const list = items.filter((it) => it.mark);
+    const n = list.reduce((sum, it) => sum + it.Q, 0);
+    if (!n) return '';
+    const count = ['', '一', '兩', '三', '四', '五', '六', '七', '八', '九', '十'][n] || n;
+    const kinds = [...new Set(list.map((it) => it.name.normalize('NFKC').replace(/[\s-]*外訂.*$/, '')))].join('、');
+    return `這${count}片${kinds},請幫忙於外包裝上標註.或單獨包裝.因回廠還要加工.謝謝!`;
   }
 
   // ---------------------------------------------------------------------------
@@ -299,21 +311,32 @@
       return cell;
     };
 
-    // --- 樣式：標黃＝原本的樣式換底色 ---
+    // --- 樣式：從原本的樣式改出新的（標黃、附註縮小字型） ---
     let styles = files['xl/styles.xml'] ? decode(files['xl/styles.xml']) : '';
     const xfs = styleList(styles);
     const xfCount = xfs.length;
-    const yellow = new Map();
+    const derived = new Map();
     const fillId = (styles.match(/<fills\b[^>]*>([\s\S]*?)<\/fills>/) || ['', ''])[1].split(/<fill>|<fill\s/).length - 1;
-    const yellowOf = (s) => {
+    const derive = (s, kind, change) => {
       const base = Number(s || 0);
       if (!xfs[base]) return s;
-      if (!yellow.has(base)) {
-        yellow.set(base, xfs.length);
-        xfs.push(xfs[base].replace(/^<xf\b([^>]*?)(\/?)>/, (_, a, end) => `<xf${setAttr(setAttr(a, 'fillId', fillId), 'applyFill', 1)}${end}>`));
+      const key = `${kind}|${base}`;
+      if (!derived.has(key)) {
+        derived.set(key, xfs.length);
+        xfs.push(change(xfs[base]));
       }
-      return String(yellow.get(base));
+      return String(derived.get(key));
     };
+    const setXf = (xf, pairs) =>
+      xf.replace(/^<xf\b([^>]*?)(\/?)>/, (_, a, end) => `<xf${pairs.reduce((acc, [k, v]) => setAttr(acc, k, v), a)}${end}>`);
+    const yellowOf = (s) => derive(s, 'yellow', (xf) => setXf(xf, [['fillId', fillId], ['applyFill', 1]]));
+    const shrinkOf = (s) =>
+      derive(s, 'shrink', (xf) => {
+        const inner = (/^<xf\b[^>]*[^/]>([\s\S]*)<\/xf>$/.exec(xf) || ['', ''])[1];
+        const align = (/<alignment\b([^>]*?)\/>/.exec(inner) || ['', ''])[1].replace(/\swrapText="[^"]*"/, '');
+        const open = setXf(/^<xf\b[^>]*>/.exec(xf)[0].replace(/\/>$/, '>'), [['applyAlignment', 1]]);
+        return `${open}<alignment${setAttr(align, 'shrinkToFit', 1)}/>${inner.replace(/<alignment\b[^>]*\/>/, '')}</xf>`;
+      });
 
     // --- 料件 ---
     items.forEach((it, i) => {
@@ -345,12 +368,18 @@
       else strCell(cellAt(shift(row), col), `${form.date.text.trimEnd()} ${data.date.y - 1911}年${data.date.m}月${data.date.d}日`);
     }
 
-    // --- 附註：填在「交貨日期」下面預留的格子 ---
+    // --- 附註：填在「交貨日期」下面預留的格子；合併到表格右緣並自動縮小，才不會超出頁寬多印一張 ---
+    let noteMerge = '';
     if (data.note) {
       const from = shift(form.delivery ? form.delivery.row : form.totalRow);
       const reserved = rows.filter((r) => r.r > from).flatMap((r) => r.cells.filter((x) => x.s && !x.inner).map((x) => ({ r: r.r, c: x.c })))[0];
       const at = reserved || { r: Math.max(from, rows[rows.length - 1].r) + 1, c: cols.color };
       strCell(cellAt(at.r, at.c), data.note);
+      const busy = merges.some((m) => shift(m.r1) <= at.r && at.r <= shift(m.r2)) || byRow(at.r).cells.some((x) => x.c > at.c && x.inner);
+      if (!busy && at.c < cols.remark && /<\/mergeCells>/.test(sheet)) {
+        cellAt(at.r, at.c).s = shrinkOf(cellAt(at.r, at.c).s);
+        noteMerge = `<mergeCell ref="${colName(at.c)}${at.r}:${colName(cols.remark)}${at.r}"/>`;
+      }
     }
 
     // --- 寫回工作表 ---
@@ -376,6 +405,9 @@
         })
       );
     }
+    if (noteMerge) {
+      sheet = sheet.replace(/<mergeCells\b[^>]*>([\s\S]*?)<\/mergeCells>/, (_, inner) => `<mergeCells count="${merges.length + 1}">${inner}${noteMerge}</mergeCells>`);
+    }
     out[form.path] = encode(sheet);
 
     // --- 寫回字串、樣式 ---
@@ -387,7 +419,7 @@
         })
         .replace(/<\/sst>\s*$/, () => `${newStrings.map((s) => `<si><t xml:space="preserve">${escXml(s)}</t></si>`).join('')}</sst>`)
     );
-    if (yellow.size) {
+    if (derived.size) {
       styles = styles
         .replace(/<fills\b[^>]*>([\s\S]*?)<\/fills>/, (_, inner) =>
           `<fills count="${fillId + 1}">${inner}<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill></fills>`
@@ -413,5 +445,5 @@
     return `${name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')}.xlsx`;
   }
 
-  return { KINDS, parseOrderSheet, readForm, fillForm, vendorName, orderFileName, dateSerial };
+  return { KINDS, parseOrderSheet, markNote, readForm, fillForm, vendorName, orderFileName, dateSerial };
 });
