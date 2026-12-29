@@ -249,7 +249,12 @@
     return block ? [...block[1].matchAll(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]) : [];
   }
 
-  const RED = '<color rgb="FFFF0000"/>';
+  /** 附註的字型：紅字、斜體，其他照原本的。標籤要照 粗體→斜體→大小→顏色→名稱 排，Excel 才不會說檔案有問題 */
+  function noteFont(font) {
+    const red = '<color rgb="FFFF0000"/>';
+    const plain = font.replace(/<(?:i|color)\b[^>]*\/>/g, '').replace(/^<font\b[^>]*>(?:<b\b[^>]*\/>)?/, '$&<i/>');
+    return /<name\b/.test(plain) ? plain.replace(/<name\b/, `${red}$&`) : plain.replace(/<\/font>$/, `${red}$&`);
+  }
   function fontList(stylesXml) {
     const block = /<fonts\b[^>]*>([\s\S]*?)<\/fonts>/.exec(stylesXml);
     return block ? [...block[1].matchAll(/<font\b[^>]*?(?:\/>|>[\s\S]*?<\/font>)/g)].map((m) => m[0]) : [];
@@ -260,6 +265,67 @@
     if ((id >= 14 && id <= 17) || (id >= 27 && id <= 36) || (id >= 50 && id <= 58)) return true;
     const m = [...stylesXml.matchAll(/<numFmt\b([^>]*?)\/>/g)].find((x) => Number(attr(x[1], 'numFmtId')) === id);
     return !!m && /[ymde]/i.test(attr(m[1], 'formatCode').replace(/"[^"]*"|\[[^\]]*\]/g, ''));
+  }
+
+  // --- 箭頭 ---
+  const NS_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const NS_XDR = 'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing';
+  const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+
+  /** 從 from 畫到 to 的直線箭頭；座標是「第幾欄第幾列＋格子內位移」，欄列從 1 開始，位移單位 EMU */
+  function arrowXml({ from, to }, id) {
+    const pos = (tag, p) =>
+      `<xdr:${tag}><xdr:col>${p.c - 1}</xdr:col><xdr:colOff>${p.x}</xdr:colOff><xdr:row>${p.r - 1}</xdr:row><xdr:rowOff>${p.y}</xdr:rowOff></xdr:${tag}>`;
+    return (
+      `<xdr:twoCellAnchor xmlns:xdr="${NS_XDR}" xmlns:a="${NS_A}">${pos('from', from)}${pos('to', to)}<xdr:cxnSp macro="">` +
+      `<xdr:nvCxnSpPr><xdr:cNvPr id="${id}" name="附註箭頭"/><xdr:cNvCxnSpPr/></xdr:nvCxnSpPr>` +
+      '<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>' +
+      '<a:ln w="19050"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:tailEnd type="triangle"/></a:ln></xdr:spPr>' +
+      '</xdr:cxnSp><xdr:clientData/></xdr:twoCellAnchor>'
+    );
+  }
+
+  /** <drawing> 在工作表裡有固定順序：排在這些前面，沒有就放最後 */
+  function drawingIndex(sheet) {
+    const later = /^(?:legacyDrawing|legacyDrawingHF|drawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst|mc:AlternateContent)$/;
+    const start = sheet.indexOf('</sheetData>') + '</sheetData>'.length;
+    let depth = 0;
+    for (const m of sheet.slice(start).matchAll(/<(\/?)([\w:]+)[^>]*?(\/?)>/g)) {
+      if (!depth && (m[1] || later.test(m[2]))) return start + m.index;
+      depth += m[1] ? -1 : m[3] ? 0 : 1;
+    }
+    return sheet.lastIndexOf('</worksheet>');
+  }
+
+  /** 把箭頭加進工作表（格式裡本來就有圖的話加在同一張圖層），直接改 out，回傳新的工作表 XML */
+  function addArrow(out, sheetPath, sheet, arrow) {
+    const relsPath = sheetPath.replace(/([^/]+)$/, '_rels/$1.rels');
+    const rels = out[relsPath] ? decode(out[relsPath]) : `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`;
+    const list = [...rels.matchAll(/<Relationship\b([^>]*?)\/?>/g)].map((m) => ({ id: attr(m[1], 'Id'), target: attr(m[1], 'Target') }));
+
+    const old = /<drawing\b([^>]*?)\/?>/.exec(sheet);
+    if (old) {
+      const rel = list.find((x) => x.id === attr(old[1], 'r:id'));
+      const path = rel && (rel.target.startsWith('/') ? rel.target.slice(1) : `xl/${rel.target.replace(/^\.\.\//, '')}`);
+      if (!path || !out[path]) return sheet;
+      const xml = decode(out[path]);
+      const id = Math.max(1, ...[...xml.matchAll(/<(?:\w+:)?cNvPr\b[^>]*?\sid="(\d+)"/g)].map((m) => Number(m[1]))) + 1;
+      out[path] = encode(xml.replace(/<\/(?:\w+:)?wsDr>\s*$/, (end) => arrowXml(arrow, id) + end));
+      return sheet;
+    }
+
+    let n = 1;
+    while (out[`xl/drawings/drawing${n}.xml`]) n++;
+    let r = 1;
+    while (list.some((x) => x.id === `rId${r}`)) r++;
+    out[`xl/drawings/drawing${n}.xml`] = encode(`${XML_HEAD}<xdr:wsDr xmlns:xdr="${NS_XDR}" xmlns:a="${NS_A}">${arrowXml(arrow, 2)}</xdr:wsDr>`);
+    out[relsPath] = encode(rels.replace(/<\/Relationships>\s*$/, (end) => `<Relationship Id="rId${r}" Type="${NS_REL}/drawing" Target="../drawings/drawing${n}.xml"/>${end}`));
+    out['[Content_Types].xml'] = encode(
+      decode(out['[Content_Types].xml']).replace(/<\/Types>\s*$/, (end) => `<Override PartName="/xl/drawings/drawing${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>${end}`)
+    );
+    const at = drawingIndex(sheet);
+    return `${sheet.slice(0, at)}<drawing xmlns:r="${NS_REL}" r:id="rId${r}"/>${sheet.slice(at)}`;
   }
 
   /**
@@ -317,7 +383,7 @@
       return cell;
     };
 
-    // --- 樣式：從原本的樣式改出新的（標黃、附註紅字和縮小字型） ---
+    // --- 樣式：從原本的樣式改出新的（標黃、附註紅色斜體和縮小字型） ---
     let styles = files['xl/styles.xml'] ? decode(files['xl/styles.xml']) : '';
     const xfs = styleList(styles);
     const xfCount = xfs.length;
@@ -336,16 +402,14 @@
     const setXf = (xf, pairs) =>
       xf.replace(/^<xf\b([^>]*?)(\/?)>/, (_, a, end) => `<xf${pairs.reduce((acc, [k, v]) => setAttr(acc, k, v), a)}${end}>`);
     const yellowOf = (s) => derive(s, 'yellow', (xf) => setXf(xf, [['fillId', fillId], ['applyFill', 1]]));
-    // 附註一律紅字（媽媽 2026-12-29 確認），字型、大小照廠商原本的
+    // 附註一律紅色斜體（媽媽 2026-12-29 確認），字型、大小照廠商原本的
     const fonts = fontList(styles);
     const fontCount = fonts.length;
-    const redOf = (s) => {
+    const noteOf = (s) => {
       const font = fonts[Number(attr((/^<xf\b([^>]*)/.exec(xfs[Number(s || 0)] || '') || ['', ''])[1], 'fontId') || 0)];
-      if (!font || font.includes(RED)) return s;
-      return derive(s, 'red', (xf) => {
-        const plain = font.replace(/<color\b[^>]*\/>/, '');
-        // 顏色要排在字型大小後面、名稱前面，Excel 才不會說檔案有問題
-        fonts.push(/<name\b/.test(plain) ? plain.replace(/<name\b/, `${RED}$&`) : plain.replace(/<\/font>$/, `${RED}$&`));
+      if (!font || noteFont(font) === font) return s;
+      return derive(s, 'note', (xf) => {
+        fonts.push(noteFont(font));
         return setXf(xf, [['fontId', fonts.length - 1], ['applyFont', 1]]);
       });
     };
@@ -389,16 +453,23 @@
 
     // --- 附註：填在「交貨日期」下面預留的格子；合併到表格右緣並自動縮小，才不會超出頁寬多印一張 ---
     let noteMerge = '';
+    let arrow = null;
     if (data.note) {
-      const from = shift(form.delivery ? form.delivery.row : form.totalRow);
+      const from = shift(Math.max(form.delivery ? form.delivery.row : 0, form.totalRow));
       const reserved = rows.filter((r) => r.r > from).flatMap((r) => r.cells.filter((x) => x.s && !x.inner).map((x) => ({ r: r.r, c: x.c })))[0];
       const at = reserved || { r: Math.max(from, rows[rows.length - 1].r) + 1, c: cols.color };
       strCell(cellAt(at.r, at.c), data.note);
-      cellAt(at.r, at.c).s = redOf(cellAt(at.r, at.c).s);
+      cellAt(at.r, at.c).s = noteOf(cellAt(at.r, at.c).s);
       const busy = merges.some((m) => shift(m.r1) <= at.r && at.r <= shift(m.r2)) || byRow(at.r).cells.some((x) => x.c > at.c && x.inner);
       if (!busy && at.c < cols.remark && /<\/mergeCells>/.test(sheet)) {
         cellAt(at.r, at.c).s = shrinkOf(cellAt(at.r, at.c).s);
         noteMerge = `<mergeCell ref="${colName(at.c)}${at.r}:${colName(cols.remark)}${at.r}"/>`;
+      }
+      // 標黃的那一列畫箭頭指到附註；標黃好幾列時只從最下面那列畫，線才不會疊在一起
+      const marked = items.map((it) => !!it.mark).lastIndexOf(true);
+      if (marked >= 0) {
+        const start = { c: cols.name, x: 771525, r: headRow + 1 + marked, y: 190500 };
+        arrow = { from: start, to: at.c > cols.name ? { c: at.c, x: 190500, r: at.r, y: 0 } : { ...start, r: at.r, y: 0 } };
       }
     }
 
@@ -428,6 +499,7 @@
     if (noteMerge) {
       sheet = sheet.replace(/<mergeCells\b[^>]*>([\s\S]*?)<\/mergeCells>/, (_, inner) => `<mergeCells count="${merges.length + 1}">${inner}${noteMerge}</mergeCells>`);
     }
+    if (arrow) sheet = addArrow(out, form.path, sheet, arrow);
     out[form.path] = encode(sheet);
 
     // --- 寫回字串、樣式 ---
@@ -452,7 +524,7 @@
     // 公式位置變了，計算順序檔拿掉，Excel 開檔會自己重建
     if (out['xl/calcChain.xml']) {
       delete out['xl/calcChain.xml'];
-      out['[Content_Types].xml'] = encode(decode(files['[Content_Types].xml']).replace(/<Override\b[^>]*calcChain[^>]*\/>/, ''));
+      out['[Content_Types].xml'] = encode(decode(out['[Content_Types].xml']).replace(/<Override\b[^>]*calcChain[^>]*\/>/, ''));
       out['xl/_rels/workbook.xml.rels'] = encode(decode(files['xl/_rels/workbook.xml.rels']).replace(/<Relationship\b[^>]*calcChain[^>]*\/>/, ''));
     }
     return out;
