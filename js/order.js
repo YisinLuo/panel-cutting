@@ -249,11 +249,11 @@
     return block ? [...block[1].matchAll(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]) : [];
   }
 
-  /** 附註的字型：紅字、斜體，其他照原本的。標籤要照 粗體→斜體→大小→顏色→名稱 排，Excel 才不會說檔案有問題 */
+  /** 附註的字型：紅色粗斜體 14 級，字體名稱照原本的。標籤要照 粗體→斜體→大小→顏色→名稱 排，Excel 才不會說檔案有問題 */
   function noteFont(font) {
-    const red = '<color rgb="FFFF0000"/>';
-    const plain = font.replace(/<(?:i|color)\b[^>]*\/>/g, '').replace(/^<font\b[^>]*>(?:<b\b[^>]*\/>)?/, '$&<i/>');
-    return /<name\b/.test(plain) ? plain.replace(/<name\b/, `${red}$&`) : plain.replace(/<\/font>$/, `${red}$&`);
+    const look = '<sz val="14"/><color rgb="FFFF0000"/>';
+    const plain = font.replace(/<(?:b|i|sz|color)\b[^>]*\/>/g, '').replace(/^<font\b[^>]*>/, '$&<b/><i/>');
+    return /<name\b/.test(plain) ? plain.replace(/<name\b/, `${look}$&`) : plain.replace(/<\/font>$/, `${look}$&`);
   }
   function fontList(stylesXml) {
     const block = /<fonts\b[^>]*>([\s\S]*?)<\/fonts>/.exec(stylesXml);
@@ -402,7 +402,7 @@
     const setXf = (xf, pairs) =>
       xf.replace(/^<xf\b([^>]*?)(\/?)>/, (_, a, end) => `<xf${pairs.reduce((acc, [k, v]) => setAttr(acc, k, v), a)}${end}>`);
     const yellowOf = (s) => derive(s, 'yellow', (xf) => setXf(xf, [['fillId', fillId], ['applyFill', 1]]));
-    // 附註一律紅色斜體（媽媽 2026-12-29 確認），字型、大小照廠商原本的
+    // 每一家的附註都長一樣（媽媽 2026-12-29 確認）
     const fonts = fontList(styles);
     const fontCount = fonts.length;
     const noteOf = (s) => {
@@ -451,16 +451,24 @@
       else strCell(cellAt(shift(row), col), `${form.date.text.trimEnd()} ${data.date.y - 1911}年${data.date.m}月${data.date.d}日`);
     }
 
-    // --- 附註：填在「交貨日期」下面預留的格子；合併到表格右緣並自動縮小，才不會超出頁寬多印一張 ---
+    // --- 附註：每一家都放在「交貨日期」的下一列、從顏色那一欄開始；那一列有別的東西才改用格式預留的格子 ---
+    // 合併到表格右緣並自動縮小，才不會超出頁寬多印一張
     let noteMerge = '';
     let arrow = null;
     if (data.note) {
       const from = shift(Math.max(form.delivery ? form.delivery.row : 0, form.totalRow));
       const reserved = rows.filter((r) => r.r > from).flatMap((r) => r.cells.filter((x) => x.s && !x.inner).map((x) => ({ r: r.r, c: x.c })))[0];
-      const at = reserved || { r: Math.max(from, rows[rows.length - 1].r) + 1, c: cols.color };
+      const merged = (r) => merges.some((m) => shift(m.r1) <= r && r <= shift(m.r2));
+      const next = byRow(from + 1);
+      const free = form.delivery && form.delivery.row > form.totalRow && !merged(from + 1) && !(next && next.cells.some((x) => x.inner));
+      const at = free ? { r: from + 1, c: cols.color } : reserved || { r: Math.max(from, rows[rows.length - 1].r) + 1, c: cols.color };
+      const look = reserved ? cellAt(reserved.r, reserved.c).s : cellAt(at.r, at.c).s;
       strCell(cellAt(at.r, at.c), data.note);
-      cellAt(at.r, at.c).s = noteOf(cellAt(at.r, at.c).s);
-      const busy = merges.some((m) => shift(m.r1) <= at.r && at.r <= shift(m.r2)) || byRow(at.r).cells.some((x) => x.c > at.c && x.inner);
+      cellAt(at.r, at.c).s = noteOf(look);
+      // 合併的格子 Excel 不會自動調列高，太矮字會被切掉
+      const row = byRow(at.r);
+      if (!(Number(attr(row.attrs, 'ht')) >= 19.5)) row.attrs = setAttr(setAttr(row.attrs, 'ht', 19.5), 'customHeight', 1);
+      const busy = merged(at.r) || row.cells.some((x) => x.c > at.c && x.inner);
       if (!busy && at.c < cols.remark && /<\/mergeCells>/.test(sheet)) {
         cellAt(at.r, at.c).s = shrinkOf(cellAt(at.r, at.c).s);
         noteMerge = `<mergeCell ref="${colName(at.c)}${at.r}:${colName(cols.remark)}${at.r}"/>`;
