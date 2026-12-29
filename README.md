@@ -66,9 +66,12 @@ npm test
 - `js/app.js`：畫面（算大板・封邊）
 - `js/order.js`：找外訂料件、填廠商訂購單（瀏覽器與 Node 共用）
 - `js/order-app.js`：畫面（分頁切換、外訂單）
+- `js/update.js`：檢查有沒有新版網頁，並在最下面顯示版本編號
 - `vendor/pdfjs/`：pdf.js 3.11.174（legacy build）
 - `vendor/sheetjs/`：SheetJS 0.20.3，讀料單 Excel（用到才載入）
 - `vendor/fflate/`：fflate 0.8.2，解開與打包 .xlsx（用到才載入）
 - `test/local-*.test.js`：用實際料單的端對端測試。料單與這些測試含訂單資料，已被 `.gitignore` 排除，只留在本機。
+
+改了任何 JS 或 `index.html`，要把 `index.html` 裡所有的 `?v=N` 一起加一：開著的舊網頁靠這個數字知道有新版。
 
 本機預覽：`python -m http.server 8781`，再開 `http://localhost:8781/?sample=裁板料單.pdf`（`sample` 參數只在 localhost 生效）。
