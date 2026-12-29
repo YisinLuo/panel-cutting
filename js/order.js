@@ -249,6 +249,12 @@
     return block ? [...block[1].matchAll(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]) : [];
   }
 
+  const RED = '<color rgb="FFFF0000"/>';
+  function fontList(stylesXml) {
+    const block = /<fonts\b[^>]*>([\s\S]*?)<\/fonts>/.exec(stylesXml);
+    return block ? [...block[1].matchAll(/<font\b[^>]*?(?:\/>|>[\s\S]*?<\/font>)/g)].map((m) => m[0]) : [];
+  }
+
   function isDateStyle(stylesXml, xf) {
     const id = Number((/numFmtId="(\d+)"/.exec(xf || '') || [])[1] || 0);
     if ((id >= 14 && id <= 17) || (id >= 27 && id <= 36) || (id >= 50 && id <= 58)) return true;
@@ -311,7 +317,7 @@
       return cell;
     };
 
-    // --- 樣式：從原本的樣式改出新的（標黃、附註縮小字型） ---
+    // --- 樣式：從原本的樣式改出新的（標黃、附註紅字和縮小字型） ---
     let styles = files['xl/styles.xml'] ? decode(files['xl/styles.xml']) : '';
     const xfs = styleList(styles);
     const xfCount = xfs.length;
@@ -330,6 +336,19 @@
     const setXf = (xf, pairs) =>
       xf.replace(/^<xf\b([^>]*?)(\/?)>/, (_, a, end) => `<xf${pairs.reduce((acc, [k, v]) => setAttr(acc, k, v), a)}${end}>`);
     const yellowOf = (s) => derive(s, 'yellow', (xf) => setXf(xf, [['fillId', fillId], ['applyFill', 1]]));
+    // 附註一律紅字（媽媽 2026-12-29 確認），字型、大小照廠商原本的
+    const fonts = fontList(styles);
+    const fontCount = fonts.length;
+    const redOf = (s) => {
+      const font = fonts[Number(attr((/^<xf\b([^>]*)/.exec(xfs[Number(s || 0)] || '') || ['', ''])[1], 'fontId') || 0)];
+      if (!font || font.includes(RED)) return s;
+      return derive(s, 'red', (xf) => {
+        const plain = font.replace(/<color\b[^>]*\/>/, '');
+        // 顏色要排在字型大小後面、名稱前面，Excel 才不會說檔案有問題
+        fonts.push(/<name\b/.test(plain) ? plain.replace(/<name\b/, `${RED}$&`) : plain.replace(/<\/font>$/, `${RED}$&`));
+        return setXf(xf, [['fontId', fonts.length - 1], ['applyFont', 1]]);
+      });
+    };
     const shrinkOf = (s) =>
       derive(s, 'shrink', (xf) => {
         const inner = (/^<xf\b[^>]*[^/]>([\s\S]*)<\/xf>$/.exec(xf) || ['', ''])[1];
@@ -375,6 +394,7 @@
       const reserved = rows.filter((r) => r.r > from).flatMap((r) => r.cells.filter((x) => x.s && !x.inner).map((x) => ({ r: r.r, c: x.c })))[0];
       const at = reserved || { r: Math.max(from, rows[rows.length - 1].r) + 1, c: cols.color };
       strCell(cellAt(at.r, at.c), data.note);
+      cellAt(at.r, at.c).s = redOf(cellAt(at.r, at.c).s);
       const busy = merges.some((m) => shift(m.r1) <= at.r && at.r <= shift(m.r2)) || byRow(at.r).cells.some((x) => x.c > at.c && x.inner);
       if (!busy && at.c < cols.remark && /<\/mergeCells>/.test(sheet)) {
         cellAt(at.r, at.c).s = shrinkOf(cellAt(at.r, at.c).s);
@@ -421,6 +441,7 @@
     );
     if (derived.size) {
       styles = styles
+        .replace(/<fonts\b([^>]*)>([\s\S]*?)<\/fonts>/, (_, a, inner) => `<fonts${setAttr(a, 'count', fonts.length)}>${inner}${fonts.slice(fontCount).join('')}</fonts>`)
         .replace(/<fills\b[^>]*>([\s\S]*?)<\/fills>/, (_, inner) =>
           `<fills count="${fillId + 1}">${inner}<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill></fills>`
         )

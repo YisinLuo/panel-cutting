@@ -57,7 +57,7 @@ test('不是裁板料單就回傳 null', () => {
 const enc = (s) => new TextEncoder().encode(s);
 const dec = (u) => new TextDecoder().decode(u);
 const STRINGS = ['致：甲廠', '訂購日期:', ' 單號：', '高', '寬', '厚度', '片數', '備註', '共', '片', '交貨日期：', '舊資料'];
-function makeForm({ dateStyle = 4, filled = false } = {}) {
+function makeForm({ dateStyle = 4, filled = false, noteColor = '<color theme="1"/>' } = {}) {
   const s = (ref, i, st = 0) => `<c r="${ref}" s="${st}" t="s"><v>${i}</v></c>`;
   const slot = (r) => `<row r="${r}" spans="2:8" ht="22" customHeight="1">${['B', 'C', 'D', 'E', 'F', 'G', 'H'].map((c) => (filled && c === 'B' ? s(`B${r}`, 11, 1) : `<c r="${c}${r}" s="${c === 'H' ? 2 : 1}"/>`)).join('')}</row>`;
   return {
@@ -66,7 +66,7 @@ function makeForm({ dateStyle = 4, filled = false } = {}) {
     'xl/_rels/workbook.xml.rels': enc('<Relationships><Relationship Id="rId1" Type="a" Target="worksheets/sheet1.xml"/><Relationship Id="rId5" Type="b" Target="calcChain.xml"/></Relationships>'),
     'xl/calcChain.xml': enc('<calcChain><c r="G8" i="1"/></calcChain>'),
     'xl/sharedStrings.xml': enc(`<sst count="12" uniqueCount="12">${STRINGS.map((x) => `<si><t xml:space="preserve">${x}</t></si>`).join('')}</sst>`),
-    'xl/styles.xml': enc('<styleSheet><numFmts count="1"><numFmt numFmtId="176" formatCode="[$-404]e&quot;年&quot;m&quot;月&quot;d&quot;日&quot;;@"/></numFmts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><cellXfs count="5"><xf numFmtId="0" fillId="0"/><xf numFmtId="0" fillId="0" borderId="5"><alignment horizontal="left"/></xf><xf numFmtId="0" fillId="0" borderId="6"/><xf numFmtId="0" fontId="9" fillId="0"/><xf numFmtId="176" fillId="0"/></cellXfs></styleSheet>'),
+    'xl/styles.xml': enc(`<styleSheet><numFmts count="1"><numFmt numFmtId="176" formatCode="[$-404]e&quot;年&quot;m&quot;月&quot;d&quot;日&quot;;@"/></numFmts><fonts count="2" x14ac:knownFonts="1"><font><sz val="12"/><name val="甲字型"/></font><font><b/><sz val="18"/>${noteColor}<name val="甲字型"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><cellXfs count="5"><xf numFmtId="0" fillId="0"/><xf numFmtId="0" fillId="0" borderId="5"><alignment horizontal="left"/></xf><xf numFmtId="0" fillId="0" borderId="6"/><xf numFmtId="0" fontId="1" fillId="0"/><xf numFmtId="176" fillId="0"/></cellXfs></styleSheet>`),
     'xl/worksheets/sheet1.xml': enc(
       `<worksheet><dimension ref="B1:H12"/><sheetData><row r="1">${s('B1', 0)}</row><row r="2">${s('F2', 1)}<c r="G2"/><c r="H2" s="${dateStyle}"/></row><row r="3">${s('B3', 2)}<c r="C3"/></row>` +
         `<row r="4">${s('D4', 3)}${s('E4', 4)}${s('F4', 5)}${s('G4', 6)}${s('H4', 7)}</row>${slot(5)}${slot(6)}${slot(7)}` +
@@ -125,11 +125,26 @@ test('訂購單：料件比空格多就加列，加總、合併格、列印範�
   assert.match(xml, /<mergeCells count="4">/);
   assert.match(dec(out['xl/workbook.xml']), /\$A\$1:\$I\$14</);
   assert.equal(cell(out, 'H12').v, '交貨日期：');
-  // 附註：字型照預留格，合併到表格右緣並自動縮小
+  // 附註：字型照預留格但改紅字，合併到表格右緣並自動縮小
   assert.equal(cell(out, 'C13').v, '這兩片請另外包');
-  assert.equal(styleOf(out, 'C13'), '<xf numFmtId="0" fontId="9" fillId="0" applyAlignment="1"><alignment shrinkToFit="1"/></xf>');
+  assert.equal(styleOf(out, 'C13'), '<xf numFmtId="0" fontId="2" fillId="0" applyFont="1" applyAlignment="1"><alignment shrinkToFit="1"/></xf>');
   const nums = [...xml.matchAll(/<row r="(\d+)"/g)].map((m) => Number(m[1]));
   assert.deepEqual(nums, [...new Set(nums)].sort((a, b) => a - b)); // 列號遞增不重複
+});
+
+test('訂購單：附註一律紅字，字型和大小照原本的', () => {
+  const fonts = (files) => dec(files['xl/styles.xml']).match(/<fonts .*?<\/fonts>/)[0];
+  const red = '<font><b/><sz val="18"/><color rgb="FFFF0000"/><name val="甲字型"/></font>';
+  for (const noteColor of ['<color theme="1"/>', '']) {
+    const got = fonts(order.fillForm(makeForm({ noteColor }), { ...DATA, note: '這兩片請另外包' }));
+    assert.match(got, /^<fonts count="3" x14ac:knownFonts="1">/);
+    assert.ok(got.endsWith(`${red}</fonts>`), got);
+  }
+  // 原本就是紅字的不重複加
+  const src = makeForm({ noteColor: '<color rgb="FFFF0000"/>' });
+  const out = order.fillForm(src, { ...DATA, note: '這兩片請另外包' });
+  assert.equal(fonts(out), fonts(src));
+  assert.match(styleOf(out, 'C11'), /fontId="1"/);
 });
 
 test('訂購單：標黃的那一列換底色，框線和對齊不變', () => {
