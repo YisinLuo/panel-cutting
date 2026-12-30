@@ -34,11 +34,43 @@ test('裁板料單：找出四種外訂料件，其他外訂名稱另外標示',
     ['側封 －外訂', true], // 全形橫線、多空白也認得
     ['層板-外訂', false],
   ]);
-  assert.deepEqual(items[0], { name: '門板-外訂', color: '測試灰(六面)', L: 796, W: 596, T: 18, Q: 1, remark: '1-1 左開 <A&B>', known: true, mark: false });
+  assert.deepEqual(items[0], { group: 'board', name: '門板-外訂', color: '測試灰(六面)', L: 796, W: 596, T: 18, Q: 1, remark: '1-1 左開 <A&B>', known: true, mark: false });
   assert.deepEqual(items.map((x) => x.mark), [false, true, false, false, false]); // 備註有 KD 的自動標黃
   // 顏色、厚度空白時用上面群組標題的
   assert.equal(items[2].color, '測試灰(六面)');
   assert.equal(items[2].T, 18);
+});
+
+test('裁板料單：玻璃、鋁門各自分類，鋁門上的玻璃不會重複訂', () => {
+  const edge = (row, L, W) => { row[14] = L; row[16] = W; return row; };
+  const { items } = order.parseOrderSheet([
+    HEAD,
+    totals(0),
+    edge(item('8mm玻璃', '8mm玻璃', 161, 152, 8, 2, '1-1'), '二光', '二光'),
+    edge(item('5MM 灰玻璃', '5mm灰玻', 300, 200, 5, 1, ''), '', '二光'),
+    item('5mm無銅鏡', '5mm無銅鏡', 1600, 300, 5, 1, '1-3'),
+    item('活動層板', '8mm黑玻', 400, 300, 8, 1, '1-4'), // 名稱沒寫，材質整個是玻璃
+    edge(item('鋁門+無銅鏡', '測試銀(鋁)+5mm無銅鏡', 1059, 666, 18, 1, '1-5 左開'), '二光', ''),
+    item('鋁門 ＋灰玻', '測試銀（鋁）+5mm灰玻', 739, 496, 18, 2, '1-6'),
+    item('門板-外訂', '測試白+5mm玻璃', 700, 300, 18, 1, '1-7'),
+    item('15mm玻璃', '15mm玻璃', 500, 400, 15, 1, '1-8'), // 不是指定的厚度
+    item('木框門', '測試白+5mm玻璃', 500, 400, 18, 1, '1-9'),
+    item('鋁框', '測試銀', 500, 20, 18, 1, '1-10'),
+    item('線板-18mm', '鏡面白', 2400, 80, 18, 1, '1-11'), // 廠內自己做的不列
+    edge(item('背板-8mm', '測試白', 709, 973, 8, 1, '1-12 內KD=2'), '2P', '2A'),
+  ]);
+  assert.deepEqual(items.map((x) => [x.name, x.group, x.known, x.remark]), [
+    ['8mm玻璃', 'glass', true, '1-1 長邊二光.短邊二光'],
+    ['5MM 灰玻璃', 'glass', true, '短邊二光'],
+    ['5mm無銅鏡', 'glass', true, '1-3'],
+    ['活動層板', 'glass', true, '1-4'],
+    ['鋁門+無銅鏡', 'alu', true, '1-5 左開'],
+    ['鋁門 ＋灰玻', 'alu', true, '1-6'],
+    ['門板-外訂', 'board', true, '1-7'],
+    ['15mm玻璃', 'glass', false, '1-8'],
+    ['木框門', 'glass', false, '1-9'],
+    ['鋁框', 'alu', false, '1-10'],
+  ]);
 });
 
 test('附註：照標黃的料件寫片數和種類', () => {

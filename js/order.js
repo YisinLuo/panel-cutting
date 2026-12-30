@@ -1,6 +1,6 @@
 /*
  * 外訂單核心邏輯（瀏覽器與 Node 共用）
- *  1. parseOrderSheet：從「裁板料單」Excel 的儲存格找出外訂的料件
+ *  1. parseOrderSheet：從「裁板料單」Excel 的儲存格找出要跟廠商訂的料件（外訂、玻璃、鋁門）
  *  2. readForm：看懂廠商的空白訂購單（.xlsx 解壓後的檔案）
  *  3. fillForm：把料件填進空白訂購單，列數不夠就加列
  *
@@ -13,8 +13,14 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  // 媽媽指定的四種（2026-12-29）。其他名稱裡有「外訂」的會列出來，但預設不勾
-  const KINDS = ['抽頭-外訂', '門板-外訂', '假門-外訂', '側封-外訂'];
+  // 要跟廠商訂的三類，每家廠商只訂其中一類。words 是媽媽指定的字樣（外訂 2026-12-29，玻璃、鋁門 2026-12-30）；
+  // 看起來是同一類但不是這些字樣的也會列出來，預設不勾
+  const GROUPS = [
+    { id: 'board', label: '外訂', ask: '外訂門板', words: ['抽頭-外訂', '門板-外訂', '假門-外訂', '側封-外訂'] },
+    { id: 'glass', label: '玻璃', ask: '玻璃、鏡子', words: ['5mm玻璃', '8mm玻璃', '5mm灰玻', '8mm灰玻', '5mm黑玻', '8mm黑玻', '5mm無銅鏡'] },
+    { id: 'alu', label: '鋁門', ask: '鋁門', words: ['鋁門+'] },
+  ];
+  const wordsOf = (id) => GROUPS.find((g) => g.id === id).words;
 
   /** 比對用：全形轉半形、拿掉所有空白 */
   const norm = (v) => String(v == null ? '' : v).normalize('NFKC').replace(/\s+/g, '');
@@ -24,11 +30,25 @@
   // 1. 裁板料單
   // ---------------------------------------------------------------------------
 
+  /** 這一筆要跟哪一類廠商訂：{ group, known }；廠內自己做的回傳 null */
+  function classify(name, color) {
+    const n = norm(name).toLowerCase();
+    const c = norm(color).toLowerCase();
+    if (n.includes('外訂')) return { group: 'board', known: wordsOf('board').some((w) => n.includes(w)) };
+    // 鋁門要先判斷：它的顏色會寫「…(鋁)+5mm無銅鏡」，玻璃是跟著鋁門一起做的，不能再跟玻璃廠商訂一次
+    if (/鋁門|鋁框/.test(n) || c.includes('(鋁)')) return { group: 'alu', known: wordsOf('alu').some((w) => n.includes(w)) };
+    // 「15mm玻璃」不能當成「5mm玻璃」
+    const hit = (text, w) => text.includes(w) && !/[\d.]/.test(text[text.indexOf(w) - 1] || '');
+    if (wordsOf('glass').some((w) => hit(n, w) || c.startsWith(w))) return { group: 'glass', known: true };
+    if (/\dmm.*[玻鏡]/.test(n) || /\dmm.*[玻鏡]/.test(c)) return { group: 'glass', known: false };
+    return null;
+  }
+
   /**
    * grid：工作表的二維陣列（一列一個陣列）
    * 回傳 { items, total: { expected, actual } }；不是裁板料單就回傳 null
-   * items: [{ name, color, L, W, T, Q, remark, known, mark }]
-   *   known = 是不是指定的四種；mark = 備註有 KD，要標黃色（媽媽 2026-12-29 確認）
+   * items: [{ group, known, name, color, L, W, T, Q, remark, mark }]
+   *   group = 外訂／玻璃／鋁門（GROUPS 的 id）；known = 是不是指定的字樣；mark = 備註有 KD，要標黃色（媽媽 2026-12-29 確認）
    */
   function parseOrderSheet(grid) {
     const h = grid.findIndex((r) => {
@@ -44,6 +64,7 @@
     const cW = at('寬');
     const cQ = at('數量');
     const cRemark = at('備註');
+    const edges = ['長邊', '短邊'].map((label) => [label, at(label)]);
     // 顏色、厚度這兩欄的標題是「文字47」「文字45」這種系統名稱，只能靠位置認
     const cColor = cName + 1 < cL ? cName + 1 : -1;
     const cT = cQ - 1 > cW ? cQ - 1 : -1;
@@ -67,18 +88,22 @@
       }
       const Q = toNum(cell(cQ)) || 0;
       actual += Q;
-      const key = norm(name);
-      if (!key.includes('外訂')) continue;
+      const color = String(cell(cColor)).trim() || groupColor;
+      const kind = classify(name, color);
+      if (!kind) continue;
+      const remark = String(cell(cRemark)).trim();
+      // 玻璃的磨邊（二光）料單寫在封邊那兩欄，訂購單沒有這兩欄，接在備註後面才不會漏掉
+      const polish = kind.group === 'glass' ? edges.map(([label, c]) => [label, String(cell(c)).trim()]).filter((e) => e[1]).map((e) => e.join('')).join('.') : '';
       items.push({
+        ...kind,
         name,
-        color: String(cell(cColor)).trim() || groupColor,
+        color,
         L: toNum(cell(cL)),
         W: toNum(cell(cW)),
         T: toNum(cell(cT)) != null ? toNum(cell(cT)) : groupT,
         Q,
-        remark: String(cell(cRemark)).trim(),
-        known: KINDS.some((k) => key.includes(k)),
-        mark: /KD/i.test(norm(cell(cRemark))),
+        remark: [remark, polish].filter(Boolean).join(' '),
+        mark: /KD/i.test(norm(remark)),
       });
     }
     return { items, total: { expected, actual } };
@@ -546,5 +571,5 @@
     return `${name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')}.xlsx`;
   }
 
-  return { KINDS, parseOrderSheet, markNote, readForm, fillForm, vendorName, orderFileName, dateSerial };
+  return { GROUPS, parseOrderSheet, markNote, readForm, fillForm, vendorName, orderFileName, dateSerial };
 });

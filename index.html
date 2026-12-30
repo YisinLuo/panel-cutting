@@ -142,6 +142,8 @@
   .tab:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
   #vendorSelect { width: 100%; min-height: 52px; font-size: 20px; font-weight: 700; margin-bottom: 10px; }
   .first-time { background: var(--warn-bg); color: var(--warn); border-radius: 10px; padding: 10px 14px; margin: 0 0 12px; font-size: 16px; }
+  .first-time:empty { display: none; }
+  .ask { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
   .order-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
   .order-fields label { display: flex; flex-direction: column; gap: 4px; font-weight: 700; }
   .order-fields .wide { grid-column: 1 / -1; }
@@ -155,6 +157,7 @@
   .order-table tr.off td { color: #9aa2ad; }
   #formList { margin: 0; padding-left: 22px; }
   #formList li { margin-bottom: 8px; }
+  #formList select { font-size: 16px; padding: 6px 8px; }
 
   @media print {
     body { background: #fff; font-size: 13px; }
@@ -289,7 +292,7 @@
   </div>
 
   <div class="no-print" id="panel-order" role="tabpanel" aria-labelledby="tab-order" hidden>
-    <p class="sub">把「裁板料單」Excel 放進來，自動找出外訂的門板、抽頭、假門、側封，做成給廠商的訂購單。</p>
+    <p class="sub">把「裁板料單」Excel 放進來，自動找出外訂的門板和抽頭、玻璃、鋁門，換一家廠商就做那一家的訂購單。</p>
 
     <section class="steps">
       <div class="card">
@@ -304,6 +307,7 @@
         <label class="step-label" for="vendorSelect">② 選擇廠商</label>
         <p class="first-time" id="vendorEmpty">第一次用要先把廠商的<b>空白格式</b>加進來（檔名像「廠商--空白檔案格式.xlsx」，可以一次選好幾個）。加過就會記住。</p>
         <select id="vendorSelect" hidden></select>
+        <div id="groupAsk" tabindex="-1"></div>
         <label class="btn secondary small" id="formDrop" for="formFile" tabindex="-1">＋ 加入廠商空白格式</label>
         <input type="file" id="formFile" accept=".xlsx" multiple>
       </div>
@@ -312,8 +316,9 @@
     <div class="status" id="orderStatus" role="status" aria-live="polite"></div>
 
     <section class="card" id="orderItems" tabindex="-1" hidden>
-      <h2>要訂的料件</h2>
-      <div class="table-wrap">
+      <h2 id="orderTitle"></h2>
+      <p class="first-time" id="orderNone"></p>
+      <div class="table-wrap" id="orderTable">
         <table class="order-table">
           <thead>
             <tr><th>要訂</th><th>名稱</th><th>顏色</th><th class="num">高</th><th class="num">寬</th><th class="num">厚度</th><th class="num">片數</th><th>備註</th><th>標黃色</th></tr>
@@ -346,10 +351,10 @@
 </main>
 
 <script src="vendor/pdfjs/pdf.min.js"></script>
-<script src="js/core.js?v=13"></script>
-<script src="js/order.js?v=13"></script>
-<script src="js/order-app.js?v=13"></script>
-<script src="js/app.js?v=13"></script>
-<script src="js/update.js?v=13"></script>
+<script src="js/core.js?v=14"></script>
+<script src="js/order.js?v=14"></script>
+<script src="js/order-app.js?v=14"></script>
+<script src="js/app.js?v=14"></script>
+<script src="js/update.js?v=14"></script>
 </body>
 </html>
