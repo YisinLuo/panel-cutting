@@ -32,35 +32,53 @@
     forms: load(FORMS_KEY, []),
     vendor: load(VENDOR_KEY, ''),
     fileName: '',
-    items: [], // parseOrderSheet 的 items，加上 use（要不要訂）、mark（標黃）
+    rows: [], // 料單上的每一筆（parseOrderSheet 的 rows）
+    lists: {}, // 每一類要訂的清單：{ listKey: [料件＋use（要不要訂）、mark（標黃）] }
+    chips: [], // 選字的按鈕，各自對到哪幾筆
     total: null,
     autoNote: '', // 上次自動帶的附註；和欄位內容不同就代表使用者改過
-    notes: {}, // 切到別類時先收起來的附註：{ group: [欄位內容, autoNote] }
-    made: new Set(), // 這張料單已經產生過訂購單的類別
+    notes: {}, // 切到別類時先收起來的附註：{ listKey: [欄位內容, autoNote] }
+    made: new Set(), // 這張料單已經產生過訂購單的料件（第幾筆）
   };
+  // 臨時廠商：沒有自己的格式，料件自己選字、抬頭自己填
+  const OTHER = '*';
+  const OTHER_FORM = { vendor: OTHER, group: 'other' };
+  const kinds = order.GROUPS.filter((g) => g.words.length);
 
   // ---------------------------------------------------------------------------
-  // 廠商訂哪一類（外訂、玻璃、鋁門）
+  // 廠商訂哪一類（外訂、玻璃、鋁門、自己選字）
   // ---------------------------------------------------------------------------
   const groupOf = (form) => (form.group === undefined ? 'board' : form.group);
   const labelOf = (id) => order.GROUPS.find((g) => g.id === id).label;
-  const currentForm = () => state.forms.find((f) => f.vendor === state.vendor);
+  const isOther = () => state.vendor === OTHER;
+  const currentForm = () => (isOther() ? OTHER_FORM : state.forms.find((f) => f.vendor === state.vendor));
   /** 現在這家廠商的類別；還沒加廠商時先看外訂，還沒選類別是 null */
   const currentGroup = () => (currentForm() ? groupOf(currentForm()) : 'board');
-  const shown = () => state.items.filter((it) => it.group === currentGroup());
+  /** 同一類的廠商共用一份清單；自己選字的每家各一份 */
+  const listKey = () => (currentGroup() === 'other' ? `other:${state.vendor}` : String(currentGroup()));
+  /** 現在這家廠商的清單：一開始是它那一類的料件，之後可以用選字加減 */
+  function shown() {
+    const group = currentGroup();
+    if (!group) return [];
+    const key = listKey();
+    if (!state.lists[key]) state.lists[key] = state.rows.filter((r) => r.group === group).map((r) => ({ ...r, use: r.known }));
+    return state.lists[key];
+  }
 
   /** 換廠商或改類別：料件清單跟著換，附註各類分開留 */
   function change(update) {
-    const before = currentGroup();
+    const before = listKey();
     update();
-    const after = currentGroup();
+    const after = listKey();
     if (before !== after) {
       state.notes[before] = [$('orderNote').value, state.autoNote];
       [$('orderNote').value, state.autoNote] = state.notes[after] || ['', ''];
       syncNote();
       $('makeStatus').className = 'status';
+      $('wordInput').value = '';
+      $('wordBox').open = currentGroup() === 'other';
     }
-    save(VENDOR_KEY, state.vendor);
+    if (!isOther()) save(VENDOR_KEY, state.vendor);
     renderForms();
     renderItems();
   }
@@ -162,7 +180,9 @@
         }
         state.fileName = name;
         state.total = parsed.total;
-        state.items = parsed.items.map((it) => ({ ...it, use: it.known }));
+        state.rows = parsed.rows;
+        state.lists = {};
+        $('wordInput').value = '';
         syncNote();
         return '';
       }
@@ -196,15 +216,15 @@
     const out = [];
     const { expected, actual } = state.total;
     if (expected != null && expected !== actual) out.push(`⚠ 料單寫 ${expected} 片，只讀到 ${actual} 片，請核對一下`);
-    const found = order.GROUPS.map((g) => [g, state.items.filter((it) => it.group === g.id && it.known)]).filter(([, list]) => list.length);
+    const found = kinds.map((g) => [g, state.rows.filter((it) => it.group === g.id && it.known)]).filter(([, list]) => list.length);
     if (found.length) {
       const all = expected === actual ? `（整張料單 ${actual} 片都讀到了）` : '';
       out.unshift(`✓ 找到${found.map(([g, list]) => `${g.label} ${list.length} 筆 ${pieces(list)} 片`).join('、')}${all}`);
     } else {
-      out.unshift(`⚠ 這張料單沒有${order.GROUPS.map((g) => g.label).join('、')}的料件`);
+      out.unshift(`⚠ 這張料單沒有${kinds.map((g) => g.label).join('、')}的料件`);
     }
-    for (const g of order.GROUPS) {
-      const other = state.items.filter((it) => it.group === g.id && !it.known);
+    for (const g of kinds) {
+      const other = state.rows.filter((it) => it.group === g.id && !it.known);
       if (!other.length) continue;
       const names = [...new Set(other.map((it) => it.name))].map((n) => `「${esc(n)}」`).join('');
       out.push(`⚠ 另外有 ${other.length} 筆看起來也是${g.label}：${names}，先沒有打勾，要訂的話請自己勾`);
@@ -216,7 +236,9 @@
     const has = state.forms.length > 0;
     $('vendorSelect').innerHTML = state.forms
       .map((f) => `<option value="${esc(f.vendor)}"${f.vendor === state.vendor ? ' selected' : ''}>${esc(f.vendor)}${groupOf(f) ? `（${labelOf(groupOf(f))}）` : ''}</option>`)
+      .concat(`<option value="${OTHER}"${isOther() ? ' selected' : ''}>其他廠商（自己選字、自己填）</option>`)
       .join('');
+    $('otherFields').hidden = !isOther();
     $('groupAsk').innerHTML = state.forms
       .map((f, i) => (groupOf(f) ? '' : `<div class="first-time">「${esc(f.vendor)}」是訂什麼的？<div class="ask">${order.GROUPS.map((g) => `<button class="btn small secondary" type="button" data-form="${i}" data-group="${g.id}">${g.ask}</button>`).join('')}</div></div>`))
       .join('');
@@ -234,21 +256,50 @@
     const list = shown();
     $('orderItems').hidden = !state.fileName || !group;
     if (!group) return;
-    $('orderTitle').textContent = `${state.vendor ? `要跟「${state.vendor}」訂的料件` : '要訂的料件'}（${labelOf(group)}）`;
-    $('orderNone').textContent = list.length ? '' : `這張料單沒有${labelOf(group)}，不用跟這家訂`;
+    const label = labelOf(group);
+    $('orderTitle').textContent = isOther() ? '自己選要訂的料件' : `${state.vendor ? `要跟「${state.vendor}」訂的料件` : '要訂的料件'}（${label}）`;
+    $('orderNone').textContent = list.length ? '' : group === 'other' ? '還沒有選。按上面的字，料件就會出現在這裡' : `這張料單沒有${label}，不用跟這家訂`;
     $('orderTable').hidden = !list.length;
     $('orderBody').innerHTML = list
       .map(
         (it, i) => `<tr class="${it.use ? '' : 'off'}${it.mark ? ' mark' : ''}">
-          <td><input type="checkbox" data-i="${state.items.indexOf(it)}" data-f="use"${it.use ? ' checked' : ''} aria-label="第 ${i + 1} 筆要訂"></td>
+          <td><input type="checkbox" data-i="${i}" data-f="use"${it.use ? ' checked' : ''} aria-label="第 ${i + 1} 筆要訂"></td>
           <td>${esc(it.name)}</td><td>${esc(it.color)}</td>
           <td class="num">${esc(it.L)}</td><td class="num">${esc(it.W)}</td><td class="num">${esc(it.T)}</td><td class="num"><b>${it.Q}</b></td>
           <td>${esc(it.remark)}</td>
-          <td><input type="checkbox" data-i="${state.items.indexOf(it)}" data-f="mark"${it.mark ? ' checked' : ''} aria-label="第 ${i + 1} 筆標黃色"></td>
+          <td><input type="checkbox" data-i="${i}" data-f="mark"${it.mark ? ' checked' : ''} aria-label="第 ${i + 1} 筆標黃色"></td>
         </tr>`
       )
       .join('');
+    renderWords();
     renderCount();
+  }
+
+  /** 選字：料單上每一種名稱一個按鈕；打字就只剩有那個字的，另外多一個「全部」 */
+  function renderWords() {
+    const q = $('wordInput').value.trim();
+    const hits = order.search(state.rows, q);
+    const words = order.wordList(state.rows).filter((w) => !q || order.search([{ name: w.word }], q).length);
+    const chips = words.map((w) => [w.word, w.rows]);
+    if (hits.length) chips.unshift([`有「${q}」的全部`, hits]);
+    const now = new Set(shown().map((it) => it.i));
+    state.chips = chips.map(([, rows]) => rows);
+    $('wordList').innerHTML = chips
+      .map(([word, rows], i) => `<button class="chip" type="button" data-chip="${i}" aria-pressed="${rows.every((r) => now.has(r.i))}">${esc(word)} <small>${rows.length} 筆</small></button>`)
+      .join('');
+    $('wordNone').textContent = q && !chips.length ? `料單上沒有「${q}」` : '';
+  }
+
+  /** 按一下加進清單，再按一下拿掉 */
+  function toggleWord(rows) {
+    const list = shown();
+    const picked = new Set(rows.map((r) => r.i));
+    const all = rows.every((r) => list.some((it) => it.i === r.i));
+    const rest = list.filter((it) => !picked.has(it.i));
+    const added = all ? [] : rows.map((r) => ({ ...(list.find((it) => it.i === r.i) || r), use: true }));
+    state.lists[listKey()] = [...rest, ...added].sort((a, b) => a.i - b.i);
+    syncNote();
+    renderItems();
   }
 
   function renderCount() {
@@ -265,8 +316,10 @@
 
   function inputs() {
     const [y, m, d] = $('orderDate').value.split('-').map(Number);
+    const text = (id) => $(id).value.trim();
     return {
-      vendor: state.vendor,
+      vendor: isOther() ? text('otherName') : state.vendor,
+      to: isOther() ? { name: text('otherName'), tel: text('otherTel'), fax: text('otherFax') } : null,
       orderNo: $('orderNo').value.trim(),
       project: $('orderProject').value.trim(),
       date: y ? { y, m, d } : null,
@@ -274,9 +327,10 @@
     };
   }
 
+  const fileName = (v) => order.orderFileName({ ...v, vendor: v.vendor || '訂購單' });
   function renderFileName() {
     const v = inputs();
-    $('orderFileName').textContent = v.vendor && v.date ? `檔名：${order.orderFileName(v)}` : '';
+    $('orderFileName').textContent = (v.vendor || isOther()) && v.date ? `檔名：${fileName(v)}` : '';
   }
 
   // ---------------------------------------------------------------------------
@@ -286,9 +340,10 @@
     if (!state.fileName) return ['請先選「裁板料單」Excel', 'orderDrop'];
     if (!state.forms.length) return ['請先加入廠商的空白格式', 'formDrop'];
     if (!currentGroup()) return [`請先選「${esc(v.vendor)}」是訂什麼的`, 'groupAsk'];
+    if (!shown().length && currentGroup() === 'other') return ['還沒有選要訂的料件，請先按要訂的字', 'orderItems'];
     if (!shown().length) return [`這張料單沒有${labelOf(currentGroup())}，不用跟「${esc(v.vendor)}」訂`, 'vendorSelect'];
     if (!items.length) return ['沒有勾選要訂的料件', 'orderItems'];
-    if (!v.orderNo) return ['請填單號', 'orderNo'];
+    if (!v.orderNo && !isOther()) return ['請填單號', 'orderNo'];
     if (!v.date) return ['請填訂購日期', 'orderDate'];
     return null;
   }
@@ -306,8 +361,14 @@
     }
     try {
       await loadScript('vendor/fflate/fflate.min.js');
-      const out = window.fflate.zipSync(order.fillForm(window.fflate.unzipSync(fromB64(currentForm().b64)), { ...v, items }));
-      const name = order.orderFileName(v);
+      const open = (form) => window.fflate.unzipSync(fromB64(form.b64));
+      let form = currentForm();
+      if (isOther()) {
+        form = state.forms[order.plainest(state.forms.map(open))];
+        if (!form) throw new Error('記住的格式都沒有「致：」那一格，沒辦法換廠商');
+      }
+      const out = window.fflate.zipSync(order.fillForm(open(form), { ...v, items }));
+      const name = fileName(v);
       const url = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       const a = document.createElement('a');
       a.href = url;
@@ -316,8 +377,8 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      state.made.add(currentGroup());
-      const rest = order.GROUPS.filter((g) => !state.made.has(g.id) && state.items.some((it) => it.group === g.id && it.known));
+      for (const it of items) state.made.add(it.i);
+      const rest = kinds.filter((g) => state.rows.some((r) => r.group === g.id && r.known) && !state.rows.some((r) => r.group === g.id && state.made.has(r.i)));
       const more = rest.length ? `<br>這張料單還有${rest.map((g) => g.label).join('、')}，要訂的話到上面換廠商，再按一次` : '';
       setStatus('ok', `✓ 已下載「${esc(name)}」：${items.length} 筆、${pieces(items)} 片${more}`, 'makeStatus');
     } catch (e) {
@@ -355,11 +416,11 @@
     $('formList').addEventListener('change', (e) => {
       if (e.target.value) setGroup(Number(e.target.dataset.form), e.target.value);
     });
-    for (const id of ['orderNo', 'orderProject', 'orderDate']) $(id).addEventListener('input', renderFileName);
+    for (const id of ['orderNo', 'orderProject', 'orderDate', 'otherName']) $(id).addEventListener('input', renderFileName);
     $('orderBody').addEventListener('change', (e) => {
       const { i, f } = e.target.dataset;
       if (!f) return;
-      const it = state.items[Number(i)];
+      const it = shown()[Number(i)];
       it[f] = e.target.checked;
       const tr = e.target.closest('tr');
       tr.classList.toggle('off', !it.use);
@@ -377,6 +438,11 @@
         save(FORMS_KEY, state.forms);
       });
       setStatus('info', `已移除「${esc(gone.vendor)}」的格式`);
+    });
+    $('wordInput').addEventListener('input', renderWords);
+    $('wordList').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-chip]');
+      if (chip) toggleWord(state.chips[Number(chip.dataset.chip)]);
     });
     $('makeOrder').addEventListener('click', generate);
     if (!currentForm()) state.vendor = state.forms.length ? state.forms[0].vendor : '';

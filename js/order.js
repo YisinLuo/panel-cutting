@@ -14,11 +14,12 @@
   'use strict';
 
   // 要跟廠商訂的三類，每家廠商只訂其中一類。words 是媽媽指定的字樣（外訂 2026-12-29，玻璃、鋁門 2026-12-30）；
-  // 看起來是同一類但不是這些字樣的也會列出來，預設不勾
+  // 看起來是同一類但不是這些字樣的也會列出來，預設不勾。other 沒有預設字樣，料件由使用者自己選字挑
   const GROUPS = [
     { id: 'board', label: '外訂', ask: '外訂門板', words: ['抽頭-外訂', '門板-外訂', '假門-外訂', '側封-外訂'] },
     { id: 'glass', label: '玻璃', ask: '玻璃、鏡子', words: ['5mm玻璃', '8mm玻璃', '5mm灰玻', '8mm灰玻', '5mm黑玻', '8mm黑玻', '5mm無銅鏡'] },
     { id: 'alu', label: '鋁門', ask: '鋁門', words: ['鋁門+'] },
+    { id: 'other', label: '自己選字', ask: '其他（自己選字）', words: [] },
   ];
   const wordsOf = (id) => GROUPS.find((g) => g.id === id).words;
 
@@ -46,9 +47,9 @@
 
   /**
    * grid：工作表的二維陣列（一列一個陣列）
-   * 回傳 { items, total: { expected, actual } }；不是裁板料單就回傳 null
-   * items: [{ group, known, name, color, L, W, T, Q, remark, mark }]
-   *   group = 外訂／玻璃／鋁門（GROUPS 的 id）；known = 是不是指定的字樣；mark = 備註有 KD，要標黃色（媽媽 2026-12-29 確認）
+   * 回傳 { rows, total: { expected, actual } }；不是裁板料單就回傳 null
+   * rows：料單上每一筆 [{ i, group, known, name, color, L, W, T, Q, remark, mark }]
+   *   group = 外訂／玻璃／鋁門（GROUPS 的 id），廠內自己做的是 null；known = 是不是指定的字樣；mark = 外訂的備註有 KD，要標黃色（媽媽 2026-12-29 確認）
    */
   function parseOrderSheet(grid) {
     const h = grid.findIndex((r) => {
@@ -72,7 +73,7 @@
     const cGroupColor = at('顏色');
     const cTotal = at('數量之總計2');
 
-    const items = [];
+    const rows = [];
     let groupT = null;
     let groupColor = '';
     let expected = null;
@@ -89,24 +90,42 @@
       const Q = toNum(cell(cQ)) || 0;
       actual += Q;
       const color = String(cell(cColor)).trim() || groupColor;
-      const kind = classify(name, color);
-      if (!kind) continue;
       const remark = String(cell(cRemark)).trim();
-      // 玻璃的磨邊（二光）料單寫在封邊那兩欄，訂購單沒有這兩欄，接在備註後面才不會漏掉
-      const polish = kind.group === 'glass' ? edges.map(([label, c]) => [label, String(cell(c)).trim()]).filter((e) => e[1]).map((e) => e.join('')).join('.') : '';
-      items.push({
-        ...kind,
+      // 封邊代碼、玻璃的磨邊（二光）訂購單沒有欄位可以填，接在備註後面才不會漏掉
+      const edge = edges.map(([label, c]) => [label, String(cell(c)).trim()]).filter((e) => e[1]).map((e) => e.join('')).join('.');
+      const kind = classify(name, color);
+      rows.push({
+        i: rows.length,
+        ...(kind || { group: null, known: false }),
         name,
         color,
         L: toNum(cell(cL)),
         W: toNum(cell(cW)),
         T: toNum(cell(cT)) != null ? toNum(cell(cT)) : groupT,
         Q,
-        remark: [remark, polish].filter(Boolean).join(' '),
-        mark: /KD/i.test(norm(remark)),
+        remark: [remark, edge].filter(Boolean).join(' '),
+        // 廠內自己做的料件很多都寫 KD，那是組裝方式，選字挑進來時不自動標
+        mark: !!kind && /KD/i.test(norm(remark)),
       });
     }
-    return { items, total: { expected, actual } };
+    return { rows, total: { expected, actual } };
+  }
+
+  /** 選字用：料單上每一種名稱 → [{ word, rows }]，照料單順序 */
+  function wordList(rows) {
+    const map = new Map();
+    for (const r of rows) {
+      const key = norm(r.name);
+      if (!map.has(key)) map.set(key, { word: r.name, rows: [] });
+      map.get(key).rows.push(r);
+    }
+    return [...map.values()];
+  }
+
+  /** 選字用：名稱、顏色、備註裡有這個字的 */
+  function search(rows, word) {
+    const w = norm(word).toLowerCase();
+    return w ? rows.filter((r) => [r.name, r.color, r.remark].some((v) => norm(v).toLowerCase().includes(w))) : [];
   }
 
   /** 標黃色的料件要請廠商另外包裝；片數、種類照標黃的那幾筆寫，沒有就空白 */
@@ -238,6 +257,15 @@
       const orderNo = find(/單號[:：]/);
       if (!orderNo) throw new Error('找不到「單號：」那一格');
       const title = find(/^(?:致|TO)[:：]/i);
+      // 換成臨時廠商時：電話、傳真在抬頭下面同一欄；表頭以外的其他字（例如「幫忙鑽孔」）是寫給原本那家的，要拿掉
+      const under = (re) => {
+        for (const r of rows) for (const x of r.cells) if (title && r.r > title.row && r.r < head.r && x.c === title.col && re.test(norm(text(x)))) return { row: r.r, col: x.c, text: text(x) };
+        return null;
+      };
+      const label = /^(?:致|TO|FROM|T|F|TEL|FAX|電話|傳真|訂購人|訂購日期|單號|交貨日期)[:：]/i;
+      const extras = rows
+        .filter((r) => r.r !== head.r && r.r !== total.r)
+        .flatMap((r) => r.cells.filter((x) => norm(text(x)) && !label.test(norm(text(x)))).map((x) => ({ row: r.r, col: x.c })));
       return {
         index,
         path,
@@ -250,6 +278,9 @@
         orderNo,
         date: find(/^訂購日期/),
         delivery: find(/^交貨日期/),
+        to: { name: title, tel: under(/^(?:T|TEL|電話)[:：]/i), fax: under(/^(?:F|FAX|傳真)[:：]/i) },
+        extras,
+        otherSheets: paths.filter((p, i) => i !== index && files[p] && parseRows(decode(files[p])).some((r) => r.cells.some((x) => text(x).trim()))).length,
         vendor: title ? title.text.replace(/^\s*(?:致|TO)\s*[:：]\s*/i, '').trim() : '',
       };
     }
@@ -354,7 +385,8 @@
   }
 
   /**
-   * data: { orderNo, date: { y, m, d }, note, items: [{ name, color, L, W, T, Q, remark, mark }] }
+   * data: { orderNo, date: { y, m, d }, note, items: [{ name, color, L, W, T, Q, remark, mark }], to }
+   *   to：臨時廠商 { name, tel, fax }，把抬頭換成這家；沒有就照原本的格式
    * 回傳新的 files（不會改到傳入的）
    */
   function fillForm(files, data) {
@@ -447,15 +479,27 @@
       });
 
     // --- 料件 ---
+    // 欄寬的單位是半形字；放不下的字會被隔壁那格切掉或多印一頁，所以讓那一格自動縮小
+    const widths = [...decode(files[form.path]).matchAll(/<col\b([^>]*?)\/?>/g)].map((m) => ['min', 'max', 'width'].map((k) => Number(attr(m[1], k))));
+    const fits = (c, value) => {
+      const col = widths.find(([min, max]) => min <= c && c <= max);
+      const length = [...value].reduce((n, ch) => n + (/[\u1100-\uff60]/.test(ch) ? 2 : 1), 0);
+      return !col || length <= col[2];
+    };
+    const textCell = (r, c, value) => {
+      const cell = cellAt(r, c);
+      strCell(cell, value);
+      if (!fits(c, value)) cell.s = shrinkOf(cell.s);
+    };
     items.forEach((it, i) => {
       const r = headRow + 1 + i;
-      strCell(cellAt(r, cols.name), it.name);
-      strCell(cellAt(r, cols.color), it.color);
+      textCell(r, cols.name, it.name);
+      textCell(r, cols.color, it.color);
       numCell(cellAt(r, cols.L), it.L);
       numCell(cellAt(r, cols.W), it.W);
       numCell(cellAt(r, cols.T), it.T);
       numCell(cellAt(r, cols.Q), it.Q);
-      if (it.remark) strCell(cellAt(r, cols.remark), it.remark);
+      if (it.remark) textCell(r, cols.remark, it.remark);
       if (it.mark) for (let c = cols.name; c <= cols.remark; c++) cellAt(r, c).s = yellowOf(cellAt(r, c).s);
     });
     const Q = colName(cols.Q);
@@ -468,6 +512,13 @@
       c1: colNum(m[1]), r1: Number(m[2]), c2: colNum(m[3]), r2: Number(m[4]),
     }));
     strCell(cellAt(shift(form.orderNo.row), form.orderNo.col), form.orderNo.text.replace(/([:：]\s*)[\s\S]*$/, (_, colon) => colon + data.orderNo));
+    if (data.to) {
+      for (const { row, col } of form.extras) numCell(cellAt(shift(row), col), null);
+      for (const key of ['name', 'tel', 'fax']) {
+        const at = form.to[key];
+        if (at) strCell(cellAt(shift(at.row), at.col), at.text.replace(/([:：])[\s\S]*$/, (_, colon) => colon + (data.to[key] || '')));
+      }
+    }
     if (form.date && data.date) {
       const { row, col } = form.date;
       const merged = merges.find((m) => m.r1 <= row && row <= m.r2 && m.c1 <= col && col <= m.c2);
@@ -563,6 +614,18 @@
     return out;
   }
 
+  /** 臨時廠商借用哪一份格式：挑最乾淨的（沒有寫給特定廠商的字、沒有別的工作表資料），回傳第幾份；都不能用就 -1 */
+  function plainest(list) {
+    let best = -1;
+    let least = Infinity;
+    list.forEach((files, i) => {
+      const form = readForm(files);
+      const score = form.to.name ? form.otherSheets * 100 + form.extras.length : Infinity;
+      if (score < least) [best, least] = [i, score];
+    });
+    return best;
+  }
+
   /** 照媽媽的命名：甲廠20260102-案名 單號.xlsx */
   function orderFileName({ vendor, date, project, orderNo }) {
     const two = (n) => String(n).padStart(2, '0');
@@ -571,5 +634,5 @@
     return `${name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')}.xlsx`;
   }
 
-  return { GROUPS, parseOrderSheet, markNote, readForm, fillForm, vendorName, orderFileName, dateSerial };
+  return { GROUPS, parseOrderSheet, wordList, search, markNote, plainest, readForm, fillForm, vendorName, orderFileName, dateSerial };
 });

@@ -24,8 +24,14 @@ const GRID = [
   item('層板-外訂', '測試灰(六面)', 700, 300, 18, 1, '1-5'),
 ];
 
+/** 要跟廠商訂的（不含廠內自己做的） */
+const ordered = (rows) => rows.filter((r) => r.group);
+
 test('裁板料單：找出四種外訂料件，其他外訂名稱另外標示', () => {
-  const { items, total } = order.parseOrderSheet(GRID);
+  const { rows, total } = order.parseOrderSheet(GRID);
+  assert.equal(rows.length, 6); // 廠內自己做的也讀進來，給選字用
+  assert.deepEqual([rows[0].name, rows[0].group, rows[0].known], ['側板', null, false]);
+  const items = ordered(rows);
   assert.deepEqual(total, { expected: 15, actual: 15 });
   assert.deepEqual(items.map((x) => [x.name, x.known]), [
     ['門板-外訂', true],
@@ -34,7 +40,7 @@ test('裁板料單：找出四種外訂料件，其他外訂名稱另外標示',
     ['側封 －外訂', true], // 全形橫線、多空白也認得
     ['層板-外訂', false],
   ]);
-  assert.deepEqual(items[0], { group: 'board', name: '門板-外訂', color: '測試灰(六面)', L: 796, W: 596, T: 18, Q: 1, remark: '1-1 左開 <A&B>', known: true, mark: false });
+  assert.deepEqual(items[0], { i: 1, group: 'board', name: '門板-外訂', color: '測試灰(六面)', L: 796, W: 596, T: 18, Q: 1, remark: '1-1 左開 <A&B>', known: true, mark: false });
   assert.deepEqual(items.map((x) => x.mark), [false, true, false, false, false]); // 備註有 KD 的自動標黃
   // 顏色、厚度空白時用上面群組標題的
   assert.equal(items[2].color, '測試灰(六面)');
@@ -43,7 +49,7 @@ test('裁板料單：找出四種外訂料件，其他外訂名稱另外標示',
 
 test('裁板料單：玻璃、鋁門各自分類，鋁門上的玻璃不會重複訂', () => {
   const edge = (row, L, W) => { row[14] = L; row[16] = W; return row; };
-  const { items } = order.parseOrderSheet([
+  const { rows } = order.parseOrderSheet([
     HEAD,
     totals(0),
     edge(item('8mm玻璃', '8mm玻璃', 161, 152, 8, 2, '1-1'), '二光', '二光'),
@@ -59,12 +65,14 @@ test('裁板料單：玻璃、鋁門各自分類，鋁門上的玻璃不會重�
     item('線板-18mm', '鏡面白', 2400, 80, 18, 1, '1-11'), // 廠內自己做的不列
     edge(item('背板-8mm', '測試白', 709, 973, 8, 1, '1-12 內KD=2'), '2P', '2A'),
   ]);
-  assert.deepEqual(items.map((x) => [x.name, x.group, x.known, x.remark]), [
+  assert.equal(rows.at(-1).remark, '1-12 內KD=2 長邊2P.短邊2A'); // 封邊代碼也接在備註後面
+  assert.equal(rows.at(-1).mark, false); // 廠內自己做的有 KD 也不標黃
+  assert.deepEqual(ordered(rows).map((x) => [x.name, x.group, x.known, x.remark]), [
     ['8mm玻璃', 'glass', true, '1-1 長邊二光.短邊二光'],
     ['5MM 灰玻璃', 'glass', true, '短邊二光'],
     ['5mm無銅鏡', 'glass', true, '1-3'],
     ['活動層板', 'glass', true, '1-4'],
-    ['鋁門+無銅鏡', 'alu', true, '1-5 左開'],
+    ['鋁門+無銅鏡', 'alu', true, '1-5 左開 長邊二光'],
     ['鋁門 ＋灰玻', 'alu', true, '1-6'],
     ['門板-外訂', 'board', true, '1-7'],
     ['15mm玻璃', 'glass', false, '1-8'],
@@ -73,8 +81,22 @@ test('裁板料單：玻璃、鋁門各自分類，鋁門上的玻璃不會重�
   ]);
 });
 
+test('選字：每種名稱一個字，也可以找顏色和備註', () => {
+  const { rows } = order.parseOrderSheet([...GRID, item('側 板', '測試黑', 100, 50, 18, 2, '2-1 kd')]);
+  assert.deepEqual(order.wordList(rows).map((w) => [w.word, w.rows.map((r) => r.i)]), [
+    ['側板', [0, 6]], // 空白不同也算同一種
+    ['門板-外訂', [1]], ['抽頭-外訂', [2]], ['假門-外訂', [3]], ['側封 －外訂', [4]], ['層板-外訂', [5]],
+  ]);
+  const hit = (w) => order.search(rows, w).map((r) => r.i);
+  assert.deepEqual(hit('ＫＤ'), [2, 6]); // 全形、大小寫都可以
+  assert.deepEqual(hit('側'), [0, 4, 6]);
+  assert.deepEqual(hit('測試白'), [0]);
+  assert.deepEqual(hit(' '), []);
+  assert.deepEqual(hit('沒有的字'), []);
+});
+
 test('附註：照標黃的料件寫片數和種類', () => {
-  const { items } = order.parseOrderSheet(GRID);
+  const items = ordered(order.parseOrderSheet(GRID).rows);
   assert.equal(order.markNote(items), '這兩片抽頭,請幫忙於外包裝上標註.或單獨包裝.因回廠還要加工.謝謝!');
   assert.match(order.markNote(items.map((x) => ({ ...x, mark: true }))), /^這11片門板、抽頭、假門、側封、層板,/);
   assert.equal(order.markNote(items.map((x) => ({ ...x, mark: false }))), '');
@@ -126,7 +148,7 @@ function styleOf(files, ref) {
   return xfs[cell(files, ref).s];
 }
 
-const ITEMS = order.parseOrderSheet(GRID).items;
+const ITEMS = ordered(order.parseOrderSheet(GRID).rows);
 const DATA = { orderNo: '12A34', date: { y: 2026, m: 12, d: 22 }, note: '', items: ITEMS.slice(0, 2) };
 
 test('訂購單：欄位填對位置，列數夠就不動版面', () => {
@@ -246,10 +268,46 @@ test('訂購單：標黃的那一列換底色，框線和對齊不變', () => {
   assert.equal(styleOf(out, 'H6'), '<xf numFmtId="0" fillId="2" borderId="6" applyFill="1"/>');
 });
 
+test('訂購單：字比欄位寬就自動縮小，放得下的不動', () => {
+  const SHEET = 'xl/worksheets/sheet1.xml';
+  const src = makeForm();
+  src[SHEET] = enc(dec(src[SHEET]).replace('<sheetData>', '<cols><col min="2" max="3" width="13" customWidth="1"/><col min="8" max="8" width="30" customWidth="1"/></cols><sheetData>'));
+  const long = { ...ITEMS[0], color: 'A1183(測)很長的顏色名稱', remark: '1-1 這是一段很長很長很長的備註放不下 長邊2P.短邊2P' };
+  const out = order.fillForm(src, { ...DATA, items: [long, { ...ITEMS[0], mark: true }, { ...long, mark: true }] });
+  assert.doesNotMatch(styleOf(out, 'B5'), /shrink/); // 「門板-外訂」放得下
+  assert.equal(styleOf(out, 'C5'), '<xf numFmtId="0" fillId="0" borderId="5" applyAlignment="1"><alignment horizontal="left" shrinkToFit="1"/></xf>');
+  assert.match(styleOf(out, 'H5'), /borderId="6".*shrinkToFit="1"/);
+  assert.match(styleOf(out, 'C7'), /fillId="2".*shrinkToFit="1"/); // 標黃的一樣會縮小
+  assert.doesNotMatch(styleOf(out, 'H6'), /shrink/);
+});
+
 test('訂購單：日期格沒有設日期格式時，直接寫成民國年文字', () => {
   const out = order.fillForm(makeForm({ dateStyle: 0 }), DATA);
   assert.equal(cell(out, 'F2').v, '訂購日期: 115年12月22日');
   assert.equal(cell(out, 'H2').v, undefined);
+});
+
+test('臨時廠商：借用別家的格式，抬頭換掉、寫給原本那家的字拿掉', () => {
+  const SHEET = 'xl/worksheets/sheet1.xml';
+  // 甲廠的格式：有電話、傳真，表格下面印著寫給甲廠的話
+  const src = makeForm();
+  const text = (ref, v) => `<c r="${ref}" t="inlineStr"><is><t>${v}</t></is></c>`;
+  src[SHEET] = enc(dec(src[SHEET])
+    .replace('<row r="2">', `<row r="2">${text('B2', 'T：02-111')}`)
+    .replace('<row r="9" ht="8"/>', `<row r="9" ht="8">${text('E9', '幫忙鑽孔謝謝')}</row>`));
+  const to = { name: '乙廠 <A&B>', tel: '', fax: '03-222' };
+  const out = order.fillForm(src, { ...DATA, orderNo: '', to, items: ITEMS });
+  assert.equal(cell(out, 'B1').v, '致：乙廠 &lt;A&amp;B&gt;');
+  assert.equal(cell(out, 'B2').v, 'T：'); // 沒填就留空白，印出來再寫
+  assert.equal(cell(out, 'B3').v, ' 單號：');
+  assert.equal(cell(out, 'E11').v, undefined); // 加了兩列，還是有清掉
+  assert.equal(cell(out, 'H12').v, '交貨日期：');
+  assert.doesNotMatch(dec(out[SHEET]), /幫忙鑽孔|02-111/);
+  assert.match(dec(order.fillForm(src, DATA)[SHEET]), /幫忙鑽孔/); // 原本那家的訂購單照舊
+  // 有好幾份格式時挑最乾淨的
+  assert.equal(order.plainest([src, makeForm()]), 1);
+  assert.equal(order.plainest([makeForm(), src]), 0);
+  assert.equal(order.plainest([]), -1);
 });
 
 test('空白格式：已經有資料的、不相干的檔案會擋下來', () => {

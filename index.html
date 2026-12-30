@@ -144,6 +144,17 @@
   .first-time { background: var(--warn-bg); color: var(--warn); border-radius: 10px; padding: 10px 14px; margin: 0 0 12px; font-size: 16px; }
   .first-time:empty { display: none; }
   .ask { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  #wordBox { border: 2px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 0 0 14px; }
+  #wordBox > summary { cursor: pointer; font-weight: 700; color: var(--accent); min-height: 32px; }
+  #wordInput { width: 100%; min-height: 52px; margin: 10px 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { min-height: 44px; padding: 6px 14px; font: inherit; font-weight: 700; cursor: pointer; border: 2px solid var(--line); border-radius: 22px; background: #fff; color: var(--text); }
+  .chip small { font-weight: 400; color: var(--muted); }
+  .chip[aria-pressed=true] { border-color: var(--accent); background: var(--accent); color: #fff; }
+  .chip[aria-pressed=true]::before { content: "✓ "; }
+  .chip[aria-pressed=true] small { color: #fff; }
+  .chip:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+  #otherFields .note { margin: 0 0 14px; }
   .order-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
   .order-fields label { display: flex; flex-direction: column; gap: 4px; font-weight: 700; }
   .order-fields .wide { grid-column: 1 / -1; }
@@ -317,6 +328,13 @@
 
     <section class="card" id="orderItems" tabindex="-1" hidden>
       <h2 id="orderTitle"></h2>
+      <details id="wordBox">
+        <summary>自己選字，加別的料件</summary>
+        <input type="text" id="wordInput" autocomplete="off" placeholder="打字找，例如 側板、KD（名稱、顏色、備註都可以）" aria-label="打字找料件">
+        <div class="chips" id="wordList"></div>
+        <p class="first-time" id="wordNone"></p>
+        <p class="note">按一下就加到下面，再按一下拿掉。</p>
+      </details>
       <p class="first-time" id="orderNone"></p>
       <div class="table-wrap" id="orderTable">
         <table class="order-table">
@@ -331,6 +349,12 @@
 
     <section class="card">
       <span class="step-label">③ 填資料</span>
+      <div class="order-fields" id="otherFields" hidden>
+        <label>廠商<input type="text" id="otherName" autocomplete="off" placeholder="例如 大大五金"></label>
+        <label>廠商電話<input type="text" id="otherTel" autocomplete="off"></label>
+        <label>廠商傳真<input type="text" id="otherFax" autocomplete="off"></label>
+        <p class="wide note">都可以先不填，下載後在 Excel 裡再寫。</p>
+      </div>
       <div class="order-fields">
         <label>單號<input type="text" id="orderNo" autocomplete="off" placeholder="例如 12A34"></label>
         <label>案名<input type="text" id="orderProject" autocomplete="off" placeholder="例如 幸福家園"></label>
@@ -351,10 +375,10 @@
 </main>
 
 <script src="vendor/pdfjs/pdf.min.js"></script>
-<script src="js/core.js?v=14"></script>
-<script src="js/order.js?v=14"></script>
-<script src="js/order-app.js?v=14"></script>
-<script src="js/app.js?v=14"></script>
-<script src="js/update.js?v=14"></script>
+<script src="js/core.js?v=15"></script>
+<script src="js/order.js?v=15"></script>
+<script src="js/order-app.js?v=15"></script>
+<script src="js/app.js?v=15"></script>
+<script src="js/update.js?v=15"></script>
 </body>
 </html>
