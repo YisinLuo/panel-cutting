@@ -3,8 +3,9 @@
   'use strict';
 
   const order = window.PanelOrder;
-  // 廠商的空白格式只存在這台電腦的瀏覽器：[{ vendor, fileName, b64, group }]
+  // 廠商的空白格式只存在這台電腦的瀏覽器：[{ vendor, fileName, b64, group, blank, edges }]
   // group＝這家訂什麼（order.GROUPS 的 id）；null＝還沒選；沒有這一項＝v13 以前加的，那時只有外訂
+  // blank＝抬頭空白、不是哪一家專用的，料件自己選字、廠商自己填；edges＝有「長邊」「短邊」欄
   const FORMS_KEY = 'panelCutting.vendorForms.v1';
   const VENDOR_KEY = 'panelCutting.vendor.v1';
   const TAB_KEY = 'panelCutting.tab.v1';
@@ -40,9 +41,9 @@
     notes: {}, // 切到別類時先收起來的附註：{ listKey: [欄位內容, autoNote] }
     made: new Set(), // 這張料單已經產生過訂購單的料件（第幾筆）
   };
-  // 臨時廠商：沒有自己的格式，料件自己選字、抬頭自己填
+  // 臨時廠商：沒有自己的格式，料件自己選字、抬頭自己填。有加抬頭空白的格式就用那份，沒有才借別家的
   const OTHER = '*';
-  const OTHER_FORM = { vendor: OTHER, group: 'other' };
+  const OTHER_FORM = { vendor: OTHER, group: 'other', blank: true };
   const kinds = order.GROUPS.filter((g) => g.words.length);
 
   // ---------------------------------------------------------------------------
@@ -50,12 +51,12 @@
   // ---------------------------------------------------------------------------
   const groupOf = (form) => (form.group === undefined ? 'board' : form.group);
   const labelOf = (id) => order.GROUPS.find((g) => g.id === id).label;
-  const isOther = () => state.vendor === OTHER;
-  const currentForm = () => (isOther() ? OTHER_FORM : state.forms.find((f) => f.vendor === state.vendor));
+  const currentForm = () => (state.vendor === OTHER ? OTHER_FORM : state.forms.find((f) => f.vendor === state.vendor));
+  const isOther = () => !!(currentForm() && currentForm().blank);
   /** 現在這家廠商的類別；還沒加廠商時先看外訂，還沒選類別是 null */
   const currentGroup = () => (currentForm() ? groupOf(currentForm()) : 'board');
-  /** 同一類的廠商共用一份清單；自己選字的每家各一份 */
-  const listKey = () => (currentGroup() === 'other' ? `other:${state.vendor}` : String(currentGroup()));
+  /** 同一類的廠商共用一份清單；自己選字的每家各一份，抬頭自己填的算同一家 */
+  const listKey = () => (currentGroup() === 'other' ? `other:${isOther() ? OTHER : state.vendor}` : String(currentGroup()));
   /** 現在這家廠商的清單：一開始是它那一類的料件，之後可以用選字加減 */
   function shown() {
     const group = currentGroup();
@@ -197,13 +198,16 @@
     const form = order.readForm(parts);
     const vendor = order.vendorName(name, form);
     const old = state.forms.findIndex((f) => f.vendor === vendor);
-    const entry = { vendor, fileName: name, b64: toB64(data), group: (old >= 0 && state.forms[old].group) || null };
-    if (old >= 0) state.forms[old] = entry;
-    else state.forms.push(entry);
-    if (!currentForm()) state.vendor = vendor;
+    const blank = !form.vendor && !/--/.test(name);
+    const entry = { vendor, fileName: name, b64: toB64(data), group: blank ? 'other' : (old >= 0 && state.forms[old].group) || null, blank, edges: !!(form.cols.edgeL && form.cols.edgeW) };
+    change(() => {
+      if (old >= 0) state.forms[old] = entry;
+      else state.forms.push(entry);
+      if (blank || !currentForm()) state.vendor = vendor;
+    });
     const leftovers = form.leftovers.map((x) => `「${esc(x.name)}」`).join('');
     return save(FORMS_KEY, state.forms)
-      ? `✓ 已記住「${esc(vendor)}」的格式，下次不用再選${leftovers ? `（${leftovers}有別的資料，做訂購單時會拿掉）` : ''}`
+      ? `✓ 已記住「${esc(vendor)}」的格式，下次不用再選${blank ? '。② 已經換成它，料件自己選字、廠商自己填' : ''}${leftovers ? `（${leftovers}有別的資料，做訂購單時會拿掉）` : ''}`
       : `⚠「${esc(vendor)}」的格式這次可以用，但瀏覽器存不起來，下次要再選一次`;
   }
 
@@ -236,9 +240,10 @@
 
   function renderForms() {
     const has = state.forms.length > 0;
-    $('vendorSelect').innerHTML = state.forms
-      .map((f) => `<option value="${esc(f.vendor)}"${f.vendor === state.vendor ? ' selected' : ''}>${esc(f.vendor)}${groupOf(f) ? `（${labelOf(groupOf(f))}）` : ''}</option>`)
-      .concat(`<option value="${OTHER}"${isOther() ? ' selected' : ''}>其他廠商（自己選字、自己填）</option>`)
+    const blanks = state.forms.filter((f) => f.blank);
+    const what = (f) => (f.blank ? '（自己選字、自己填廠商）' : groupOf(f) ? `（${labelOf(groupOf(f))}）` : '');
+    $('vendorSelect').innerHTML = [...state.forms.filter((f) => !f.blank), ...(blanks.length ? blanks : [OTHER_FORM])]
+      .map((f) => `<option value="${esc(f.vendor)}"${f.vendor === state.vendor ? ' selected' : ''}>${f === OTHER_FORM ? '其他廠商' : esc(f.vendor)}${what(f)}</option>`)
       .join('');
     $('otherFields').hidden = !isOther();
     $('groupAsk').innerHTML = state.forms
@@ -247,7 +252,7 @@
     $('vendorSelect').hidden = !has;
     $('vendorEmpty').hidden = has;
     $('formList').innerHTML = state.forms
-      .map((f, i) => `<li>${esc(f.vendor)}<span class="summary-meta">（${esc(f.fileName)}）</span> <label>訂 <select data-form="${i}">${groupOf(f) ? '' : '<option value="">還沒選</option>'}${order.GROUPS.map((g) => `<option value="${g.id}"${groupOf(f) === g.id ? ' selected' : ''}>${g.label}</option>`).join('')}</select></label> <button class="btn small secondary" type="button" data-remove="${i}">移除</button></li>`)
+      .map((f, i) => `<li>${esc(f.vendor)}<span class="summary-meta">（${esc(f.fileName)}）</span> ${f.blank ? '自己選字、自己填廠商' : `<label>訂 <select data-form="${i}">${groupOf(f) ? '' : '<option value="">還沒選</option>'}${order.GROUPS.map((g) => `<option value="${g.id}"${groupOf(f) === g.id ? ' selected' : ''}>${g.label}</option>`).join('')}</select></label>`} <button class="btn small secondary" type="button" data-remove="${i}">移除</button></li>`)
       .join('');
     $('formsBox').hidden = !has;
     renderFileName();
@@ -262,15 +267,17 @@
     $('orderTitle').textContent = isOther() ? '自己選要訂的料件' : `${state.vendor ? `要跟「${state.vendor}」訂的料件` : '要訂的料件'}（${label}）`;
     $('orderNone').textContent = list.length ? '' : group === 'other' ? '還沒有選。按上面的字，料件就會出現在這裡' : `這張料單沒有${label}，不用跟這家訂`;
     $('orderTable').hidden = !list.length;
+    const edges = !!(currentForm() && currentForm().edges);
     $('orderTable').classList.toggle('with-cai', group === 'other');
+    $('orderTable').classList.toggle('with-edges', edges);
     $('noteHint').textContent = group === 'board' ? '（有標黃色的會自動帶，可以改，會印在訂購單最下面）' : '（要的話自己寫，會印在訂購單最下面）';
     $('orderBody').innerHTML = list
       .map(
         (it, i) => `<tr class="${it.use ? '' : 'off'}${it.mark ? ' mark' : ''}">
           <td><input type="checkbox" data-i="${i}" data-f="use"${it.use ? ' checked' : ''} aria-label="第 ${i + 1} 筆要訂"></td>
           <td>${esc(it.name)}</td><td>${esc(it.color)}</td>
-          <td class="num">${esc(it.L)}</td><td class="num">${esc(it.W)}</td><td class="num">${esc(it.T)}</td><td class="num"><b>${it.Q}</b></td><td class="num cai">${caiText([it])}</td>
-          <td class="remark">${esc(it.remark)}</td>
+          <td class="num">${esc(it.L)}</td><td class="edge">${esc(it.edgeL)}</td><td class="num">${esc(it.W)}</td><td class="edge">${esc(it.edgeW)}</td><td class="num">${esc(it.T)}</td><td class="num"><b>${it.Q}</b></td><td class="num cai">${caiText([it])}</td>
+          <td class="remark">${esc(order.remarkOf(it, { edgeL: edges, edgeW: edges }))}</td>
           <td><input type="checkbox" data-i="${i}" data-f="mark"${it.mark ? ' checked' : ''} aria-label="第 ${i + 1} 筆標黃色"></td>
         </tr>`
       )
@@ -368,7 +375,7 @@
       await loadScript('vendor/fflate/fflate.min.js');
       const open = (form) => window.fflate.unzipSync(fromB64(form.b64));
       let form = currentForm();
-      if (isOther()) {
+      if (form === OTHER_FORM) {
         form = state.forms[order.plainest(state.forms.map(open))];
         if (!form) throw new Error('記住的格式都沒有「致：」那一格，沒辦法換廠商');
       }

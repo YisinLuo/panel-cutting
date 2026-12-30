@@ -165,7 +165,8 @@
   .order-table input[type=checkbox] { width: 26px; height: 26px; cursor: pointer; display: block; }
   .order-table td { white-space: nowrap; }
   .order-table td.remark { white-space: normal; min-width: 180px; }
-  .table-wrap:not(.with-cai) .cai { display: none; }
+  .with-edges .order-table td.remark { min-width: 140px; }
+  .table-wrap:not(.with-cai) .cai, .table-wrap:not(.with-edges) .edge { display: none; }
   .order-table tr.mark td { background: #fff8a8; }
   .order-table tr.off td { color: #9aa2ad; }
   #formList { margin: 0; padding-left: 22px; }
@@ -341,7 +342,7 @@
       <div class="table-wrap" id="orderTable">
         <table class="order-table">
           <thead>
-            <tr><th>要訂</th><th>名稱</th><th>顏色</th><th class="num">高</th><th class="num">寬</th><th class="num">厚度</th><th class="num">片數</th><th class="num cai">才數</th><th>備註</th><th>標黃色</th></tr>
+            <tr><th>要訂</th><th>名稱</th><th>顏色</th><th class="num">高</th><th class="edge">長邊</th><th class="num">寬</th><th class="edge">短邊</th><th class="num">厚度</th><th class="num">片數</th><th class="num cai">才數</th><th>備註</th><th>標黃色</th></tr>
           </thead>
           <tbody id="orderBody"></tbody>
         </table>
@@ -377,10 +378,10 @@
 </main>
 
 <script src="vendor/pdfjs/pdf.min.js"></script>
-<script src="js/core.js?v=16"></script>
-<script src="js/order.js?v=16"></script>
-<script src="js/order-app.js?v=16"></script>
-<script src="js/app.js?v=16"></script>
-<script src="js/update.js?v=16"></script>
+<script src="js/core.js?v=17"></script>
+<script src="js/order.js?v=17"></script>
+<script src="js/order-app.js?v=17"></script>
+<script src="js/app.js?v=17"></script>
+<script src="js/update.js?v=17"></script>
 </body>
 </html>

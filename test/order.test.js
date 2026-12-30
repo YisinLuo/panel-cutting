@@ -40,7 +40,7 @@ test('裁板料單：找出四種外訂料件，其他外訂名稱另外標示',
     ['側封 －外訂', true], // 全形橫線、多空白也認得
     ['層板-外訂', false],
   ]);
-  assert.deepEqual(items[0], { i: 1, group: 'board', name: '門板-外訂', color: '測試灰(六面)', L: 796, W: 596, T: 18, Q: 1, remark: '1-1 左開 <A&B>', known: true, mark: false });
+  assert.deepEqual(items[0], { i: 1, group: 'board', name: '門板-外訂', color: '測試灰(六面)', L: 796, edgeL: '', W: 596, edgeW: '', T: 18, Q: 1, remark: '1-1 左開 <A&B>', known: true, mark: false });
   assert.deepEqual(items.map((x) => x.mark), [false, true, false, false, false]); // 備註有 KD 的自動標黃
   // 顏色、厚度空白時用上面群組標題的
   assert.equal(items[2].color, '測試灰(六面)');
@@ -65,9 +65,13 @@ test('裁板料單：玻璃、鋁門各自分類，鋁門上的玻璃不會重�
     item('線板-18mm', '鏡面白', 2400, 80, 18, 1, '1-11'), // 廠內自己做的不列
     edge(item('背板-8mm', '測試白', 709, 973, 8, 1, '1-12 內KD=2'), '2P', '2A'),
   ]);
-  assert.equal(rows.at(-1).remark, '1-12 內KD=2 長邊2P.短邊2A'); // 封邊代碼也接在備註後面
+  const last = rows.at(-1);
+  assert.deepEqual([last.remark, last.edgeL, last.edgeW], ['1-12 內KD=2', '2P', '2A']);
+  assert.equal(order.remarkOf(last), '1-12 內KD=2 長邊2P.短邊2A'); // 訂購單沒有長邊、短邊欄時接在備註後面
+  assert.equal(order.remarkOf(last, { edgeL: 5, edgeW: 7 }), '1-12 內KD=2');
+  assert.deepEqual(order.search(rows, '短邊2a'), [last]);
   assert.ok(rows.every((x) => !x.mark)); // 不是外訂的，備註有 KD 也不自動標黃
-  assert.deepEqual(ordered(rows).map((x) => [x.name, x.group, x.known, x.remark]), [
+  assert.deepEqual(ordered(rows).map((x) => [x.name, x.group, x.known, order.remarkOf(x)]), [
     ['8mm玻璃', 'glass', true, '1-1 長邊二光.短邊二光'],
     ['5MM 灰玻璃', 'glass', true, '短邊二光'],
     ['5mm無銅鏡', 'glass', true, '1-3 KD'],
@@ -319,6 +323,59 @@ test('才數小計：寫在「共 ○ 片」旁邊，用公式算', () => {
   assert.equal(got.f, '&quot;片　　才數小計 &quot;&amp;TEXT(SUMPRODUCT(D5:D9,E5:E9,G5:G9)/90000,&quot;0.00&quot;)');
   assert.match(dec(out['xl/worksheets/sheet1.xml']), /<c r="H10"[^>]* t="str">/);
   assert.equal(cell(order.fillForm(makeForm(), DATA), 'H8').v, '片'); // 沒要就不加
+});
+
+// --- 假的「抬頭空白、有長邊短邊材數欄」格式：B 名稱、C 顏色、D 高、E 長邊、F 寬、G 短邊、H 厚度、I 片數、J 備註、K 材數 ---
+function makeWideForm() {
+  const src = makeForm();
+  const strings = ['From：自家公司', ' T：02-000', ' F：02-001', '訂購日期: 115年1月1日', '單號：', '高', '長邊', '寬', '短邊', '厚度', '片數', '備註', '材數', '共', '片', '交貨日期：'];
+  const s = (ref, i) => `<c r="${ref}" s="1" t="s"><v>${i}</v></c>`;
+  const slot = (r) => `<row r="${r}">${[...'BCDEFGHIJK'].map((c) => `<c r="${c}${r}" s="${c === 'K' ? 2 : 1}"/>`).join('')}</row>`;
+  src['xl/sharedStrings.xml'] = enc(`<sst count="16" uniqueCount="16">${strings.map((x) => `<si><t xml:space="preserve">${x}</t></si>`).join('')}</sst>`);
+  src['xl/workbook.xml'] = enc(dec(src['xl/workbook.xml']).replace('$I$12', '$L$12'));
+  src['xl/worksheets/sheet1.xml'] = enc(
+    `<worksheet><dimension ref="B1:K10"/><sheetData><row r="1"><c r="B1" s="1"/>${s('H1', 0)}</row><row r="2"><c r="B2" s="1"/>${s('J2', 1)}</row><row r="3"><c r="B3" s="1"/>${s('J3', 2)}${s('K3', 3)}</row><row r="4">${s('B4', 4)}</row>` +
+      `<row r="5">${[...'DEFGHIJK'].map((c, i) => s(`${c}5`, 5 + i)).join('')}</row>${slot(6)}${slot(7)}${slot(8)}<row r="9">${s('H9', 13)}<c r="I9" s="1"><f>SUM(I6:I8)</f><v>0</v></c>${s('J9', 14)}<c r="K9" s="2"/></row><row r="10">${s('J10', 15)}</row></sheetData>` +
+      '<mergeCells count="1"><mergeCell ref="B4:K4"/></mergeCells><pageMargins left="0.2"/><pageSetup paperSize="9" orientation="portrait"/></worksheet>'
+  );
+  return src;
+}
+
+test('有長邊、短邊、材數欄的格式：各填各的欄位，不寫在備註', () => {
+  const SHEET = 'xl/worksheets/sheet1.xml';
+  const items = [
+    { name: '側板', color: '測試白', L: 600, edgeL: '2P', W: 300, edgeW: '1A', T: 18, Q: 2, remark: '1-1', mark: true },
+    { name: '8mm玻璃', color: '8mm玻璃', L: 300, edgeL: '二光', W: 100, edgeW: '', T: 8, Q: 1, remark: '' },
+  ];
+  const data = { ...DATA, items, cai: true, to: { name: '', tel: '', fax: '' } };
+  const out = order.fillForm(makeWideForm(), data);
+  assert.deepEqual([...'BCDEFGHIJK'].map((c) => cell(out, `${c}6`).v), ['側板', '測試白', '600', '2P', '300', '1A', '18', '2', '1-1', '4']);
+  assert.deepEqual(['E7', 'G7', 'J7'].map((r) => cell(out, r).v), ['二光', undefined, undefined]);
+  assert.equal(cell(out, 'K6').f, 'IF(I6=&quot;&quot;,&quot;&quot;,D6*F6*I6/90000)');
+  assert.deepEqual([cell(out, 'K8').f, cell(out, 'K8').v], ['IF(I8=&quot;&quot;,&quot;&quot;,D8*F8*I8/90000)', '']); // 空的列之後自己填也會算
+  assert.equal(cell(out, 'K9').f, 'SUM(K6:K8)');
+  assert.equal(Number(cell(out, 'K9').v).toFixed(2), '4.33');
+  assert.equal(cell(out, 'J9').v, '片'); // 有材數欄，小計不用再寫在旁邊
+  assert.equal(styleOf(out, 'K9'), '<xf numFmtId="2" fillId="0" borderId="6" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="right"/></xf>'); // 兩位小數、靠右，框線留著
+  assert.match(styleOf(out, 'K6'), /fillId="2"/); // 標黃一路到材數欄
+  // 原本印在日期格裡的舊日期會換掉；抬頭沒填就照樣空著
+  assert.equal(cell(out, 'K3').v, '訂購日期: 115年12月22日');
+  assert.deepEqual(['B1', 'B2', 'B3'].map((r) => cell(out, r).v), [undefined, undefined, undefined]);
+  assert.match(dec(out[SHEET]), /^<worksheet><sheetPr><pageSetUpPr fitToPage="1"\/><\/sheetPr><dimension.*<pageSetup paperSize="9" orientation="portrait" fitToHeight="0"\/><\/worksheet>$/);
+
+  const named = order.fillForm(makeWideForm(), { ...data, to: { name: '乙廠', tel: '03-1', fax: '' }, items: [...items, ...items] }); // 加一列
+  assert.deepEqual(['B1', 'B2', 'B3', 'H1', 'J2'].map((r) => cell(named, r).v), ['致：乙廠', 'T：03-1', undefined, 'From：自家公司', ' T：02-000']);
+  assert.equal(cell(named, 'K10').f, 'SUM(K6:K9)');
+  assert.equal(cell(named, 'K9').f, 'IF(I9=&quot;&quot;,&quot;&quot;,D9*F9*I9/90000)');
+
+  const { vendor, cols } = order.readForm(makeWideForm());
+  assert.deepEqual([vendor, cols.edgeL, cols.edgeW, cols.cai], ['', 5, 7, 11]);
+  // 自己設過縮放的不改
+  const scaled = makeWideForm();
+  scaled[SHEET] = enc(dec(scaled[SHEET]).replace('<pageSetup ', '<pageSetup scale="80" '));
+  assert.doesNotMatch(dec(order.fillForm(scaled, data)[SHEET]), /fitToPage/);
+  // 這種格式也有自己的字，不會被當成別家的拿掉
+  assert.equal(cell(out, 'J10').v, '交貨日期：');
 });
 
 test('別張工作表的舊資料會拿掉，空白的工作表留著', () => {

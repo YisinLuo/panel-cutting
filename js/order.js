@@ -48,7 +48,8 @@
   /**
    * grid：工作表的二維陣列（一列一個陣列）
    * 回傳 { rows, total: { expected, actual } }；不是裁板料單就回傳 null
-   * rows：料單上每一筆 [{ i, group, known, name, color, L, W, T, Q, remark, mark }]
+   * rows：料單上每一筆 [{ i, group, known, name, color, L, edgeL, W, edgeW, T, Q, remark, mark }]
+   *   edgeL、edgeW = 長邊、短邊那兩欄寫的（封邊代碼 2P、玻璃的磨邊「二光」）
    *   group = 外訂／玻璃／鋁門（GROUPS 的 id），廠內自己做的是 null；known = 是不是指定的字樣；mark = 外訂的備註有 KD，要標黃色（媽媽 2026-12-29 確認）
    */
   function parseOrderSheet(grid) {
@@ -65,7 +66,8 @@
     const cW = at('寬');
     const cQ = at('數量');
     const cRemark = at('備註');
-    const edges = ['長邊', '短邊'].map((label) => [label, at(label)]);
+    const cEdgeL = at('長邊');
+    const cEdgeW = at('短邊');
     // 顏色、厚度這兩欄的標題是「文字47」「文字45」這種系統名稱，只能靠位置認
     const cColor = cName + 1 < cL ? cName + 1 : -1;
     const cT = cQ - 1 > cW ? cQ - 1 : -1;
@@ -91,8 +93,6 @@
       actual += Q;
       const color = String(cell(cColor)).trim() || groupColor;
       const remark = String(cell(cRemark)).trim();
-      // 封邊代碼、玻璃的磨邊（二光）訂購單沒有欄位可以填，接在備註後面才不會漏掉
-      const edge = edges.map(([label, c]) => [label, String(cell(c)).trim()]).filter((e) => e[1]).map((e) => e.join('')).join('.');
       const kind = classify(name, color);
       rows.push({
         i: rows.length,
@@ -100,15 +100,23 @@
         name,
         color,
         L: toNum(cell(cL)),
+        edgeL: String(cell(cEdgeL)).trim(),
         W: toNum(cell(cW)),
+        edgeW: String(cell(cEdgeW)).trim(),
         T: toNum(cell(cT)) != null ? toNum(cell(cT)) : groupT,
         Q,
-        remark: [remark, edge].filter(Boolean).join(' '),
+        remark,
         // 只有外訂自動標；玻璃、鋁門、自己選字的由使用者自己標、自己寫附註（媽媽 2026-12-30 確認）
         mark: !!kind && kind.group === 'board' && /KD/i.test(norm(remark)),
       });
     }
     return { rows, total: { expected, actual } };
+  }
+
+  /** 備註＋長邊、短邊寫的；訂購單有「長邊」「短邊」欄的（cols）就寫在欄位裡，不接在備註後面 */
+  function remarkOf(it, cols = {}) {
+    const edge = [!cols.edgeL && it.edgeL && `長邊${it.edgeL}`, !cols.edgeW && it.edgeW && `短邊${it.edgeW}`].filter(Boolean).join('.');
+    return [it.remark, edge].filter(Boolean).join(' ');
   }
 
   /** 選字用：料單上每一種名稱 → [{ word, rows }]，照料單順序 */
@@ -125,7 +133,7 @@
   /** 選字用：名稱、顏色、備註裡有這個字的 */
   function search(rows, word) {
     const w = norm(word).toLowerCase();
-    return w ? rows.filter((r) => [r.name, r.color, r.remark].some((v) => norm(v).toLowerCase().includes(w))) : [];
+    return w ? rows.filter((r) => [r.name, r.color, remarkOf(r)].some((v) => norm(v).toLowerCase().includes(w))) : [];
   }
 
   /** 才數，跟料單的才數小計同算法（js/core.js 的 CAI_MM2）：30cm × 30cm 算 1 才 */
@@ -243,6 +251,8 @@
 
       const colOf = (label) => (head.cells.find((x) => norm(text(x)) === label) || {}).c;
       const cols = { L: colOf('高'), W: colOf('寬'), T: colOf('厚度'), Q: colOf('片數'), remark: colOf('備註') };
+      // 不一定有的欄位
+      Object.assign(cols, { edgeL: colOf('長邊'), edgeW: colOf('短邊'), cai: colOf('材數') || colOf('才數') });
       cols.color = cols.L - 1;
       cols.name = cols.L - 2;
       if (cols.name < 1) throw new Error('「高」左邊要留兩欄放名稱和顏色');
@@ -251,7 +261,7 @@
       const total = rows.find((r) => r.r > head.r && r.cells.some((x) => x.c === cols.Q && /<f\b[^>]*>\s*SUM\(/i.test(x.inner)));
       if (!total || total.r - head.r < 2) throw new Error('找不到最下面「共 ○ 片」的加總');
       const slots = rows.filter((r) => r.r > head.r && r.r < total.r);
-      const itemCols = [cols.name, cols.color, cols.L, cols.W, cols.T, cols.Q, cols.remark];
+      const itemCols = [cols.name, cols.color, cols.L, cols.edgeL, cols.W, cols.edgeW, cols.T, cols.Q, cols.remark];
       if (slots.some((r) => r.cells.some((x) => itemCols.includes(x.c) && text(x).trim()))) {
         throw new Error('裡面已經有料件資料了，請改選空白的格式');
       }
@@ -262,10 +272,18 @@
       };
       const orderNo = find(/單號[:：]/);
       if (!orderNo) throw new Error('找不到「單號：」那一格');
-      const title = find(/^(?:致|TO)[:：]/i);
+      let title = find(/^(?:致|TO)[:：]/i);
+      const vendor = title ? title.text.replace(/^\s*(?:致|TO)\s*[:：]\s*/i, '').trim() : '';
+      // 抬頭整個空白的格式：廠商寫在「From：」同一列的最左邊，電話、傳真跟自己公司的同一列
+      const from = !title && find(/^FROM[:：]/i);
+      if (from) title = { row: from.row, col: cols.name, text: '' };
       // 換成臨時廠商時：電話、傳真在抬頭下面同一欄；表頭以外的其他字（例如「幫忙鑽孔」）是寫給原本那家的，要拿掉
       const under = (re) => {
-        for (const r of rows) for (const x of r.cells) if (title && r.r > title.row && r.r < head.r && x.c === title.col && re.test(norm(text(x)))) return { row: r.r, col: x.c, text: text(x) };
+        for (const r of rows) {
+          if (!title || r.r <= title.row || r.r >= head.r) continue;
+          const cell = r.cells.find((x) => (from || x.c === title.col) && re.test(norm(text(x))));
+          if (cell) return { row: r.r, col: title.col, text: from ? '' : text(cell) };
+        }
         return null;
       };
       const label = /^(?:致|TO|FROM|T|F|TEL|FAX|電話|傳真|訂購人|訂購日期|單號|交貨日期)[:：]/i;
@@ -288,7 +306,7 @@
         extras,
         // 別張工作表留著的資料（例如以前訂過的數量）不能跟著寄給廠商；空白的不管它
         leftovers: sheets.filter((x, i) => i !== index && files[x.path] && parseRows(decode(files[x.path])).some((r) => r.cells.some((c) => text(c).trim()))),
-        vendor: title ? title.text.replace(/^\s*(?:致|TO)\s*[:：]\s*/i, '').trim() : '',
+        vendor,
       };
     }
     throw new Error('裡面找不到「高、寬、厚度、片數」的表格');
@@ -391,6 +409,18 @@
     return `${sheet.slice(0, at)}<drawing xmlns:r="${NS_REL}" r:id="rId${r}"/>${sheet.slice(at)}`;
   }
 
+  /** 多了材數欄會比一頁寬：沒有自己設縮放的，印的時候縮成一頁寬 */
+  function fitWidth(sheet) {
+    const setup = /<pageSetup\b([^>]*?)\/>/.exec(sheet);
+    if (/<pageSetUpPr\b/.test(sheet) || !setup || attr(setup[1], 'scale')) return sheet;
+    const fit = '<pageSetUpPr fitToPage="1"/>';
+    const own = /<sheetPr\b([^>]*?)(\/>|>([\s\S]*?)<\/sheetPr>)/.exec(sheet);
+    return (own
+      ? sheet.replace(own[0], () => `<sheetPr${own[1]}>${own[3] || ''}${fit}</sheetPr>`)
+      : sheet.replace(/<worksheet\b[^>]*>/, (open) => `${open}<sheetPr>${fit}</sheetPr>`)
+    ).replace(setup[0], () => `<pageSetup${setAttr(setup[1], 'fitToHeight', 0)}/>`);
+  }
+
   /** 拿掉別張工作表留著的舊資料（form.leftovers），直接改 out */
   function dropSheets(out, form) {
     if (!form.leftovers.length) return;
@@ -425,8 +455,8 @@
   }
 
   /**
-   * data: { orderNo, date: { y, m, d }, note, items: [{ name, color, L, W, T, Q, remark, mark }], to }
-   *   cai：true 就在「共 ○ 片」旁邊加才數小計
+   * data: { orderNo, date: { y, m, d }, note, items: [{ name, color, L, edgeL, W, edgeW, T, Q, remark, mark }], to }
+   *   cai：true 就在「共 ○ 片」旁邊加才數小計（格式有「材數」欄的不用，每一筆和小計都寫在那一欄）
    *   to：臨時廠商 { name, tel, fax }，把抬頭換成這家；沒有就照原本的格式
    * 回傳新的 files（不會改到傳入的）
    */
@@ -511,13 +541,15 @@
         return setXf(xf, [['fontId', fonts.length - 1], ['applyFont', 1]]);
       });
     };
-    const shrinkOf = (s) =>
-      derive(s, 'shrink', (xf) => {
-        const inner = (/^<xf\b[^>]*[^/]>([\s\S]*)<\/xf>$/.exec(xf) || ['', ''])[1];
-        const align = (/<alignment\b([^>]*?)\/>/.exec(inner) || ['', ''])[1].replace(/\swrapText="[^"]*"/, '');
-        const open = setXf(/^<xf\b[^>]*>/.exec(xf)[0].replace(/\/>$/, '>'), [['applyAlignment', 1]]);
-        return `${open}<alignment${setAttr(align, 'shrinkToFit', 1)}/>${inner.replace(/<alignment\b[^>]*\/>/, '')}</xf>`;
-      });
+    const setAlign = (xf, name, value) => {
+      const inner = (/^<xf\b[^>]*[^/]>([\s\S]*)<\/xf>$/.exec(xf) || ['', ''])[1];
+      const align = (/<alignment\b([^>]*?)\/>/.exec(inner) || ['', ''])[1].replace(/\swrapText="[^"]*"/, '');
+      const open = setXf(/^<xf\b[^>]*>/.exec(xf)[0].replace(/\/>$/, '>'), [['applyAlignment', 1]]);
+      return `${open}<alignment${setAttr(align, name, value)}/>${inner.replace(/<alignment\b[^>]*\/>/, '')}</xf>`;
+    };
+    const shrinkOf = (s) => derive(s, 'shrink', (xf) => setAlign(xf, 'shrinkToFit', 1));
+    // 材數：兩位小數、靠右，小數點才會對齊
+    const caiOf = (s) => derive(s, 'cai', (xf) => setAlign(setXf(xf, [['numFmtId', 2], ['applyNumberFormat', 1]]), 'horizontal', 'right'));
 
     // --- 料件 ---
     // 欄寬的單位是半形字；放不下的字會被隔壁那格切掉或多印一頁，所以讓那一格自動縮小
@@ -540,15 +572,33 @@
       numCell(cellAt(r, cols.W), it.W);
       numCell(cellAt(r, cols.T), it.T);
       numCell(cellAt(r, cols.Q), it.Q);
-      if (it.remark) textCell(r, cols.remark, it.remark);
-      if (it.mark) for (let c = cols.name; c <= cols.remark; c++) cellAt(r, c).s = yellowOf(cellAt(r, c).s);
+      if (cols.edgeL && it.edgeL) textCell(r, cols.edgeL, it.edgeL);
+      if (cols.edgeW && it.edgeW) textCell(r, cols.edgeW, it.edgeW);
+      const remark = remarkOf(it, cols);
+      if (remark) textCell(r, cols.remark, remark);
+      if (it.mark) for (let c = cols.name; c <= Math.max(cols.remark, cols.cai || 0); c++) cellAt(r, c).s = yellowOf(cellAt(r, c).s);
     });
     const Q = colName(cols.Q);
     cellAt(form.totalRow + added, cols.Q).inner =
       `<f>SUM(${Q}${headRow + 1}:${Q}${form.totalRow + added - 1})</f><v>${items.reduce((n, it) => n + it.Q, 0)}</v>`;
 
     // 才數寫成公式，之後在 Excel 裡改尺寸、片數會跟著變
-    if (data.cai) {
+    if (cols.cai) {
+      // 空的列也放公式，之後自己多填幾筆也會算
+      const end = form.totalRow + added;
+      const calc = (cell, f, value) => {
+        cell.t = value === '' ? 'str' : null;
+        cell.inner = `<f>${escXml(f)}</f><v>${value}</v>`;
+        cell.s = caiOf(cell.s);
+      };
+      for (let r = headRow + 1; r < end; r++) {
+        const it = items[r - headRow - 1];
+        const [l, w, q] = [cols.L, cols.W, cols.Q].map((c) => colName(c) + r);
+        calc(cellAt(r, cols.cai), `IF(${q}="","",${l}*${w}*${q}/${CAI_MM2})`, it ? cai([it]) : '');
+      }
+      const c = colName(cols.cai);
+      calc(cellAt(end, cols.cai), `SUM(${c}${headRow + 1}:${c}${end - 1})`, cai(items));
+    } else if (data.cai) {
       const r = form.totalRow + added;
       const cell = cellAt(r, cols.remark);
       const label = `${cellText(cell, form.shared).trim()}　　才數小計 `;
@@ -566,10 +616,14 @@
     }));
     strCell(cellAt(shift(form.orderNo.row), form.orderNo.col), form.orderNo.text.replace(/([:：]\s*)[\s\S]*$/, (_, colon) => colon + data.orderNo));
     if (data.to) {
-      for (const { row, col } of form.extras) numCell(cellAt(shift(row), col), null);
-      for (const key of ['name', 'tel', 'fax']) {
+      // 抬頭本來就空白的格式不是借來的：上面的字都是自己的，廠商沒填就照樣空著
+      if (form.vendor) for (const { row, col } of form.extras) numCell(cellAt(shift(row), col), null);
+      for (const [key, label] of [['name', '致：'], ['tel', 'T：'], ['fax', 'F：']]) {
         const at = form.to[key];
-        if (at) strCell(cellAt(shift(at.row), at.col), at.text.replace(/([:：])[\s\S]*$/, (_, colon) => colon + (data.to[key] || '')));
+        if (at && !at.text) {
+          const cell = cellAt(shift(at.row), at.col);
+          if (data.to[key] && !cell.inner) strCell(cell, label + data.to[key]);
+        } else if (at) strCell(cellAt(shift(at.row), at.col), at.text.replace(/([:：])[\s\S]*$/, (_, colon) => colon + (data.to[key] || '')));
       }
     }
     if (form.date && data.date) {
@@ -577,7 +631,7 @@
       const merged = merges.find((m) => m.r1 <= row && row <= m.r2 && m.c1 <= col && col <= m.c2);
       const next = byRow(shift(row)).cells.find((x) => x.c === (merged ? merged.c2 : col) + 1);
       if (next && isDateStyle(styles, xfs[Number(next.s || 0)])) numCell(next, dateSerial(data.date));
-      else strCell(cellAt(shift(row), col), `${form.date.text.trimEnd()} ${data.date.y - 1911}年${data.date.m}月${data.date.d}日`);
+      else strCell(cellAt(shift(row), col), `${form.date.text.replace(/([:：])[\s\S]*$/, '$1')} ${data.date.y - 1911}年${data.date.m}月${data.date.d}日`);
     }
 
     // --- 附註：每一家都放在「交貨日期」的下一列、從顏色那一欄開始；那一列有別的東西才改用格式預留的格子 ---
@@ -636,6 +690,7 @@
     if (noteMerge) {
       sheet = sheet.replace(/<mergeCells\b[^>]*>([\s\S]*?)<\/mergeCells>/, (_, inner) => `<mergeCells count="${merges.length + 1}">${inner}${noteMerge}</mergeCells>`);
     }
+    if (cols.cai) sheet = fitWidth(sheet);
     if (arrow) sheet = addArrow(out, form.path, sheet, arrow);
     out[form.path] = encode(sheet);
 
@@ -689,5 +744,5 @@
     return `${name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')}.xlsx`;
   }
 
-  return { GROUPS, parseOrderSheet, wordList, search, cai, markNote, plainest, readForm, fillForm, vendorName, orderFileName, dateSerial };
+  return { GROUPS, parseOrderSheet, wordList, search, remarkOf, cai, markNote, plainest, readForm, fillForm, vendorName, orderFileName, dateSerial };
 });
