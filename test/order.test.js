@@ -54,7 +54,7 @@ test('裁板料單：玻璃、鋁門各自分類，鋁門上的玻璃不會重�
     totals(0),
     edge(item('8mm玻璃', '8mm玻璃', 161, 152, 8, 2, '1-1'), '二光', '二光'),
     edge(item('5MM 灰玻璃', '5mm灰玻', 300, 200, 5, 1, ''), '', '二光'),
-    item('5mm無銅鏡', '5mm無銅鏡', 1600, 300, 5, 1, '1-3'),
+    item('5mm無銅鏡', '5mm無銅鏡', 1600, 300, 5, 1, '1-3 KD'),
     item('活動層板', '8mm黑玻', 400, 300, 8, 1, '1-4'), // 名稱沒寫，材質整個是玻璃
     edge(item('鋁門+無銅鏡', '測試銀(鋁)+5mm無銅鏡', 1059, 666, 18, 1, '1-5 左開'), '二光', ''),
     item('鋁門 ＋灰玻', '測試銀（鋁）+5mm灰玻', 739, 496, 18, 2, '1-6'),
@@ -66,11 +66,11 @@ test('裁板料單：玻璃、鋁門各自分類，鋁門上的玻璃不會重�
     edge(item('背板-8mm', '測試白', 709, 973, 8, 1, '1-12 內KD=2'), '2P', '2A'),
   ]);
   assert.equal(rows.at(-1).remark, '1-12 內KD=2 長邊2P.短邊2A'); // 封邊代碼也接在備註後面
-  assert.equal(rows.at(-1).mark, false); // 廠內自己做的有 KD 也不標黃
+  assert.ok(rows.every((x) => !x.mark)); // 不是外訂的，備註有 KD 也不自動標黃
   assert.deepEqual(ordered(rows).map((x) => [x.name, x.group, x.known, x.remark]), [
     ['8mm玻璃', 'glass', true, '1-1 長邊二光.短邊二光'],
     ['5MM 灰玻璃', 'glass', true, '短邊二光'],
-    ['5mm無銅鏡', 'glass', true, '1-3'],
+    ['5mm無銅鏡', 'glass', true, '1-3 KD'],
     ['活動層板', 'glass', true, '1-4'],
     ['鋁門+無銅鏡', 'alu', true, '1-5 左開 長邊二光'],
     ['鋁門 ＋灰玻', 'alu', true, '1-6'],
@@ -308,6 +308,42 @@ test('臨時廠商：借用別家的格式，抬頭換掉、寫給原本那家�
   assert.equal(order.plainest([src, makeForm()]), 1);
   assert.equal(order.plainest([makeForm(), src]), 0);
   assert.equal(order.plainest([]), -1);
+});
+
+test('才數小計：寫在「共 ○ 片」旁邊，用公式算', () => {
+  assert.equal(order.cai([{ L: 300, W: 300, Q: 2 }, { L: 600, W: 150, Q: 3 }]), 5);
+  const items = ITEMS.map((x) => ({ ...x }));
+  const out = order.fillForm(makeForm(), { ...DATA, items, cai: true }); // 5 筆，加了兩列
+  const got = cell(out, 'H10');
+  assert.equal(got.v, `片　　才數小計 ${(items.reduce((n, x) => n + x.L * x.W * x.Q, 0) / 90000).toFixed(2)}`);
+  assert.equal(got.f, '&quot;片　　才數小計 &quot;&amp;TEXT(SUMPRODUCT(D5:D9,E5:E9,G5:G9)/90000,&quot;0.00&quot;)');
+  assert.match(dec(out['xl/worksheets/sheet1.xml']), /<c r="H10"[^>]* t="str">/);
+  assert.equal(cell(order.fillForm(makeForm(), DATA), 'H8').v, '片'); // 沒要就不加
+});
+
+test('別張工作表的舊資料會拿掉，空白的工作表留著', () => {
+  const src = makeForm();
+  const sheet = (n, rid) => `<sheet name="工作表${n}" sheetId="${n}" r:id="${rid}"/>`;
+  const name = (id, ref) => `<definedName name="_xlnm.Print_Area" localSheetId="${id}">${ref}</definedName>`;
+  // 順序：舊資料、訂購單、空白、另一張舊資料
+  src['xl/workbook.xml'] = enc(`<workbook><bookViews><workbookView activeTab="3" xWindow="1"/></bookViews><sheets>${sheet(2, 'rId2')}${sheet(1, 'rId1')}${sheet(3, 'rId3')}${sheet(4, 'rId4')}</sheets><definedNames>${name(0, '工作表2!$A$1')}${name(1, '工作表1!$A$1:$I$12')}${name(2, '工作表3!$A$1')}</definedNames></workbook>`);
+  src['xl/_rels/workbook.xml.rels'] = enc(`<Relationships>${[1, 2, 3, 4].map((n) => `<Relationship Id="rId${n}" Type="a" Target="worksheets/sheet${n}.xml"/>`).join('')}</Relationships>`);
+  src['[Content_Types].xml'] = enc(`<Types>${[1, 2, 3, 4].map((n) => `<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="s"/>`).join('')}</Types>`);
+  const old = '<worksheet><sheetData><row r="1"><c r="A1"><v>886</v></c></row></sheetData></worksheet>';
+  src['xl/worksheets/sheet2.xml'] = enc(old);
+  src['xl/worksheets/sheet3.xml'] = enc('<worksheet><sheetData/></worksheet>');
+  src['xl/worksheets/sheet4.xml'] = enc(old);
+  assert.deepEqual(order.readForm(src).leftovers.map((x) => x.name), ['工作表2', '工作表4']);
+
+  const out = order.fillForm(src, { ...DATA, items: ITEMS });
+  const wb = dec(out['xl/workbook.xml']);
+  assert.deepEqual([...wb.matchAll(/<sheet name="(.*?)"/g)].map((m) => m[1]), ['工作表1', '工作表3']);
+  assert.match(wb, /<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">工作表1!\$A\$1:\$I\$14<\/definedName><definedName name="_xlnm.Print_Area" localSheetId="1">工作表3!/);
+  assert.match(wb, /<workbookView xWindow="1"\/>/);
+  for (const k of ['xl/_rels/workbook.xml.rels', '[Content_Types].xml']) assert.deepEqual([...dec(out[k]).matchAll(/sheet(\d)\.xml/g)].map((m) => m[1]), ['1', '3'], k);
+  assert.ok(!out['xl/worksheets/sheet2.xml'] && !out['xl/worksheets/sheet4.xml'] && out['xl/worksheets/sheet3.xml']);
+  assert.equal(cell(out, 'B5').v, '門板-外訂');
+  assert.ok(src['xl/worksheets/sheet2.xml']); // 記住的格式沒被改到
 });
 
 test('空白格式：已經有資料的、不相干的檔案會擋下來', () => {

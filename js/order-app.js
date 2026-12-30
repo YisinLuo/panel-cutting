@@ -201,14 +201,16 @@
     if (old >= 0) state.forms[old] = entry;
     else state.forms.push(entry);
     if (!currentForm()) state.vendor = vendor;
+    const leftovers = form.leftovers.map((x) => `「${esc(x.name)}」`).join('');
     return save(FORMS_KEY, state.forms)
-      ? `✓ 已記住「${esc(vendor)}」的格式，下次不用再選`
+      ? `✓ 已記住「${esc(vendor)}」的格式，下次不用再選${leftovers ? `（${leftovers}有別的資料，做訂購單時會拿掉）` : ''}`
       : `⚠「${esc(vendor)}」的格式這次可以用，但瀏覽器存不起來，下次要再選一次`;
   }
 
   // ---------------------------------------------------------------------------
   // 畫面
   // ---------------------------------------------------------------------------
+  const caiText = (list) => order.cai(list).toFixed(2);
   const pieces = (list) => list.reduce((n, it) => n + it.Q, 0);
 
   function orderSummary() {
@@ -260,13 +262,15 @@
     $('orderTitle').textContent = isOther() ? '自己選要訂的料件' : `${state.vendor ? `要跟「${state.vendor}」訂的料件` : '要訂的料件'}（${label}）`;
     $('orderNone').textContent = list.length ? '' : group === 'other' ? '還沒有選。按上面的字，料件就會出現在這裡' : `這張料單沒有${label}，不用跟這家訂`;
     $('orderTable').hidden = !list.length;
+    $('orderTable').classList.toggle('with-cai', group === 'other');
+    $('noteHint').textContent = group === 'board' ? '（有標黃色的會自動帶，可以改，會印在訂購單最下面）' : '（要的話自己寫，會印在訂購單最下面）';
     $('orderBody').innerHTML = list
       .map(
         (it, i) => `<tr class="${it.use ? '' : 'off'}${it.mark ? ' mark' : ''}">
           <td><input type="checkbox" data-i="${i}" data-f="use"${it.use ? ' checked' : ''} aria-label="第 ${i + 1} 筆要訂"></td>
           <td>${esc(it.name)}</td><td>${esc(it.color)}</td>
-          <td class="num">${esc(it.L)}</td><td class="num">${esc(it.W)}</td><td class="num">${esc(it.T)}</td><td class="num"><b>${it.Q}</b></td>
-          <td>${esc(it.remark)}</td>
+          <td class="num">${esc(it.L)}</td><td class="num">${esc(it.W)}</td><td class="num">${esc(it.T)}</td><td class="num"><b>${it.Q}</b></td><td class="num cai">${caiText([it])}</td>
+          <td class="remark">${esc(it.remark)}</td>
           <td><input type="checkbox" data-i="${i}" data-f="mark"${it.mark ? ' checked' : ''} aria-label="第 ${i + 1} 筆標黃色"></td>
         </tr>`
       )
@@ -304,13 +308,14 @@
 
   function renderCount() {
     const use = shown().filter((it) => it.use);
-    $('orderCount').textContent = shown().length ? `要訂 ${use.length} 筆，共 ${pieces(use)} 片` : '';
+    const cai = currentGroup() === 'other' ? `，才數小計 ${caiText(use)}` : '';
+    $('orderCount').textContent = shown().length ? `要訂 ${use.length} 筆，共 ${pieces(use)} 片${cai}` : '';
   }
 
-  /** 附註跟著標黃的料件更新；使用者自己改過就不動 */
+  /** 外訂的附註跟著標黃的料件更新，使用者自己改過就不動；別類的附註都由使用者自己寫 */
   function syncNote() {
     if ($('orderNote').value !== state.autoNote) return;
-    state.autoNote = order.markNote(shown().filter((it) => it.use));
+    state.autoNote = currentGroup() === 'board' ? order.markNote(shown().filter((it) => it.use)) : '';
     $('orderNote').value = state.autoNote;
   }
 
@@ -367,7 +372,7 @@
         form = state.forms[order.plainest(state.forms.map(open))];
         if (!form) throw new Error('記住的格式都沒有「致：」那一格，沒辦法換廠商');
       }
-      const out = window.fflate.zipSync(order.fillForm(open(form), { ...v, items }));
+      const out = window.fflate.zipSync(order.fillForm(open(form), { ...v, items, cai: currentGroup() === 'other' }));
       const name = fileName(v);
       const url = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       const a = document.createElement('a');
@@ -447,6 +452,7 @@
     $('makeOrder').addEventListener('click', generate);
     if (!currentForm()) state.vendor = state.forms.length ? state.forms[0].vendor : '';
     renderForms();
+    renderItems();
   }
 
   init();

@@ -104,8 +104,8 @@
         T: toNum(cell(cT)) != null ? toNum(cell(cT)) : groupT,
         Q,
         remark: [remark, edge].filter(Boolean).join(' '),
-        // 廠內自己做的料件很多都寫 KD，那是組裝方式，選字挑進來時不自動標
-        mark: !!kind && /KD/i.test(norm(remark)),
+        // 只有外訂自動標；玻璃、鋁門、自己選字的由使用者自己標、自己寫附註（媽媽 2026-12-30 確認）
+        mark: !!kind && kind.group === 'board' && /KD/i.test(norm(remark)),
       });
     }
     return { rows, total: { expected, actual } };
@@ -127,6 +127,10 @@
     const w = norm(word).toLowerCase();
     return w ? rows.filter((r) => [r.name, r.color, r.remark].some((v) => norm(v).toLowerCase().includes(w))) : [];
   }
+
+  /** 才數，跟料單的才數小計同算法（js/core.js 的 CAI_MM2）：30cm × 30cm 算 1 才 */
+  const CAI_MM2 = 90000;
+  const cai = (items) => items.reduce((sum, it) => sum + it.L * it.W * it.Q, 0) / CAI_MM2;
 
   /** 標黃色的料件要請廠商另外包裝；片數、種類照標黃的那幾筆寫，沒有就空白 */
   function markNote(items) {
@@ -205,14 +209,16 @@
     return cell.t === 's' ? shared[Number(v[1])] || '' : unesc(v[1]);
   }
 
-  function sheetPaths(files) {
+  /** 每張工作表：[{ name, id（關聯編號）, path }] */
+  function sheetList(files) {
     const wb = decode(files['xl/workbook.xml']);
     const rels = decode(files['xl/_rels/workbook.xml.rels']);
     const target = {};
     for (const m of rels.matchAll(/<Relationship\b([^>]*?)\/?>/g)) target[attr(m[1], 'Id')] = attr(m[1], 'Target');
     return [...wb.matchAll(/<sheet\b([^>]*?)\/?>/g)].map((m) => {
-      const t = target[attr(m[1], 'r:id')] || '';
-      return t.startsWith('/') ? t.slice(1) : `xl/${t}`;
+      const id = attr(m[1], 'r:id');
+      const t = target[id] || '';
+      return { name: attr(m[1], 'name'), id, path: t.startsWith('/') ? t.slice(1) : `xl/${t}` };
     });
   }
 
@@ -223,9 +229,9 @@
   function readForm(files) {
     if (!files['xl/workbook.xml'] || !files['xl/sharedStrings.xml']) throw new Error('這不是廠商的訂購單格式');
     const shared = parseShared(decode(files['xl/sharedStrings.xml']));
-    const paths = sheetPaths(files);
-    for (let index = 0; index < paths.length; index++) {
-      const path = paths[index];
+    const sheets = sheetList(files);
+    for (let index = 0; index < sheets.length; index++) {
+      const { path } = sheets[index];
       if (!files[path]) continue;
       const rows = parseRows(decode(files[path]));
       const text = (cell) => cellText(cell, shared);
@@ -280,7 +286,8 @@
         delivery: find(/^交貨日期/),
         to: { name: title, tel: under(/^(?:T|TEL|電話)[:：]/i), fax: under(/^(?:F|FAX|傳真)[:：]/i) },
         extras,
-        otherSheets: paths.filter((p, i) => i !== index && files[p] && parseRows(decode(files[p])).some((r) => r.cells.some((x) => text(x).trim()))).length,
+        // 別張工作表留著的資料（例如以前訂過的數量）不能跟著寄給廠商；空白的不管它
+        leftovers: sheets.filter((x, i) => i !== index && files[x.path] && parseRows(decode(files[x.path])).some((r) => r.cells.some((c) => text(c).trim()))),
         vendor: title ? title.text.replace(/^\s*(?:致|TO)\s*[:：]\s*/i, '').trim() : '',
       };
     }
@@ -384,8 +391,42 @@
     return `${sheet.slice(0, at)}<drawing xmlns:r="${NS_REL}" r:id="rId${r}"/>${sheet.slice(at)}`;
   }
 
+  /** 拿掉別張工作表留著的舊資料（form.leftovers），直接改 out */
+  function dropSheets(out, form) {
+    if (!form.leftovers.length) return;
+    const gone = form.leftovers.map((x) => x.id);
+    let index = -1;
+    const moved = {}; // 第幾張 → 拿掉後變第幾張
+    let wb = decode(out['xl/workbook.xml']).replace(/<sheet\b([^>]*?)\/?>/g, (m, a) => {
+      index++;
+      if (gone.includes(attr(a, 'r:id'))) return '';
+      moved[index] = Object.keys(moved).length;
+      return m;
+    });
+    wb = wb
+      .replace(/<definedName\b([^>]*)>[^<]*<\/definedName>/g, (m, a) => {
+        const own = attr(a, 'localSheetId');
+        if (own == null) return m;
+        return own in moved ? m.replace(/localSheetId="\d+"/, `localSheetId="${moved[own]}"`) : '';
+      })
+      .replace(/\s(?:activeTab|firstSheet)="\d+"/g, '');
+    out['xl/workbook.xml'] = encode(wb);
+    out['xl/_rels/workbook.xml.rels'] = encode(
+      decode(out['xl/_rels/workbook.xml.rels']).replace(/<Relationship\b([^>]*?)\/>/g, (m, a) => (gone.includes(attr(a, 'Id')) ? '' : m))
+    );
+    const parts = form.leftovers.map((x) => `/${x.path}`);
+    out['[Content_Types].xml'] = encode(
+      decode(out['[Content_Types].xml']).replace(/<Override\b([^>]*?)\/>/g, (m, a) => (parts.includes(attr(a, 'PartName')) ? '' : m))
+    );
+    for (const { path } of form.leftovers) {
+      delete out[path];
+      delete out[path.replace(/([^/]+)$/, '_rels/$1.rels')];
+    }
+  }
+
   /**
    * data: { orderNo, date: { y, m, d }, note, items: [{ name, color, L, W, T, Q, remark, mark }], to }
+   *   cai：true 就在「共 ○ 片」旁邊加才數小計
    *   to：臨時廠商 { name, tel, fax }，把抬頭換成這家；沒有就照原本的格式
    * 回傳新的 files（不會改到傳入的）
    */
@@ -506,6 +547,18 @@
     cellAt(form.totalRow + added, cols.Q).inner =
       `<f>SUM(${Q}${headRow + 1}:${Q}${form.totalRow + added - 1})</f><v>${items.reduce((n, it) => n + it.Q, 0)}</v>`;
 
+    // 才數寫成公式，之後在 Excel 裡改尺寸、片數會跟著變
+    if (data.cai) {
+      const r = form.totalRow + added;
+      const cell = cellAt(r, cols.remark);
+      const label = `${cellText(cell, form.shared).trim()}　　才數小計 `;
+      const range = (c) => `${colName(c)}${headRow + 1}:${colName(c)}${r - 1}`;
+      cell.t = 'str';
+      cell.inner =
+        `<f>${escXml(`"${label}"&TEXT(SUMPRODUCT(${[cols.L, cols.W, cols.Q].map(range).join(',')})/${CAI_MM2},"0.00")`)}</f>` +
+        `<v>${escXml(label + cai(items).toFixed(2))}</v>`;
+    }
+
     // --- 單號、訂購日期 ---
     let sheet = decode(files[form.path]);
     const merges = [...sheet.matchAll(/<mergeCell ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"/g)].map((m) => ({
@@ -605,22 +658,24 @@
       out['xl/styles.xml'] = encode(styles);
     }
 
+    dropSheets(out, form);
+
     // 公式位置變了，計算順序檔拿掉，Excel 開檔會自己重建
     if (out['xl/calcChain.xml']) {
       delete out['xl/calcChain.xml'];
       out['[Content_Types].xml'] = encode(decode(out['[Content_Types].xml']).replace(/<Override\b[^>]*calcChain[^>]*\/>/, ''));
-      out['xl/_rels/workbook.xml.rels'] = encode(decode(files['xl/_rels/workbook.xml.rels']).replace(/<Relationship\b[^>]*calcChain[^>]*\/>/, ''));
+      out['xl/_rels/workbook.xml.rels'] = encode(decode(out['xl/_rels/workbook.xml.rels']).replace(/<Relationship\b[^>]*calcChain[^>]*\/>/, ''));
     }
     return out;
   }
 
-  /** 臨時廠商借用哪一份格式：挑最乾淨的（沒有寫給特定廠商的字、沒有別的工作表資料），回傳第幾份；都不能用就 -1 */
+  /** 臨時廠商借用哪一份格式：挑最乾淨的（寫給特定廠商的字最少），回傳第幾份；都不能用就 -1 */
   function plainest(list) {
     let best = -1;
     let least = Infinity;
     list.forEach((files, i) => {
       const form = readForm(files);
-      const score = form.to.name ? form.otherSheets * 100 + form.extras.length : Infinity;
+      const score = form.to.name ? form.extras.length : Infinity;
       if (score < least) [best, least] = [i, score];
     });
     return best;
@@ -634,5 +689,5 @@
     return `${name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')}.xlsx`;
   }
 
-  return { GROUPS, parseOrderSheet, wordList, search, markNote, plainest, readForm, fillForm, vendorName, orderFileName, dateSerial };
+  return { GROUPS, parseOrderSheet, wordList, search, cai, markNote, plainest, readForm, fillForm, vendorName, orderFileName, dateSerial };
 });
